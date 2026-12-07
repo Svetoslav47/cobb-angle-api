@@ -1,0 +1,12 @@
+# Run-time dependencies (CPU only). No torch: both models run through ONNX Runtime.
+# Tested with Python 3.9 (local) and 3.11 (Docker image).
+onnxruntime==1.19.2
+numpy==2.0.2
+scipy==1.13.1
+opencv-python-headless==5.1.0.95
+pillow==11.3.0
+pydicom==2.4.4
+fastapi==0.128.8
+starlette==0.49.3
+uvicorn[standard]==0.39.0
+python-multipart==0.0.20

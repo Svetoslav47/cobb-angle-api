@@ -1,0 +1,517 @@
+"""Measurement pipeline: centreline + crop + detector + TTA + Cobb + cross-check + confidence.
+
+    pipe = CobbPipeline()                 # lazily builds both models
+    result = pipe.measure(image)          # cv2-style uint8 (H,W) or (H,W,3)
+    payload = pipe.to_json(result)        # JSON-safe dict for the API
+
+Steps of ``measure``:
+  1. method 2 (``spinecobb.centerline.CenterlineEstimator``) on the whole image;
+  2. crop box from its centreline and spine region (``spinecobb.cropping``),
+     falling back to the whole image when its output is implausible;
+  3. method 1 (``spinecobb.model.LandmarkDetector``) on the crop with
+     test-time augmentation, landmarks mapped back to original pixels;
+  4. Cobb angles from method 1's landmarks (these are the reported numbers and
+     lines), method 2's angles as a second opinion, and the confidence gate
+     with the cross-check between the two.
+
+Any object with ``predict(image) -> LandmarkResult`` works as a detector and
+any object with ``predict(image) -> CenterlineResult`` as a centreline model.
+``use_centerline=False`` gives the method-1-only pipeline; ``crop=False``
+keeps method 2 as a second opinion but runs method 1 on the whole image.
+"""
+from __future__ import annotations
+
+import os
+import time
+from collections import Counter
+from pathlib import Path
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from .confidence import Confidence, ConfidenceConfig, assess, crosscheck_details
+from .cropping import CropDecision, CropFraming, crop_image, plan_crop, to_original
+from .geometry import measure_curves
+from .types import BL, BR, TL, TR, VERTEBRA_NAMES, CobbResult, Curve, LandmarkResult
+
+DEFAULT_MODEL_NAME = "vld-resnet34"
+# Landmark weights the service uses unless $SPINECOBB_WEIGHTS (or an explicit
+# path) says otherwise.
+DEFAULT_LANDMARK_WEIGHTS = Path(__file__).resolve().parents[1] / "weights" / "landmark.onnx"
+
+
+def default_landmark_weights() -> "str | None":
+    """$SPINECOBB_WEIGHTS wins; else the pipeline default if it exists; else
+    None (the detector's own default)."""
+    env = os.environ.get("SPINECOBB_WEIGHTS")
+    if env:
+        return env
+    return str(DEFAULT_LANDMARK_WEIGHTS) if DEFAULT_LANDMARK_WEIGHTS.is_file() else None
+# Straighten-then-detect (spinecobb.straighten) for severe curves: the
+# pipeline default; the API can override it with $SPINECOBB_STRAIGHTEN.
+DEFAULT_STRAIGHTEN = False
+# Second straightening pass along the vertebrae found on the first strip
+# (one extra un-augmented detector pass); only used when straightening runs.
+DEFAULT_STRAIGHTEN_REFINE = False
+MAX_CENTERLINE_POINTS = 60
+SHRINK_SCALE = 0.9
+GAMMA_DARK = 1.5
+GAMMA_BRIGHT = 1.0 / 1.5
+
+
+@dataclass
+class MeasureResult:
+    cobb: CobbResult
+    confidence: Confidence
+    landmarks: LandmarkResult        # fused across passes
+    image_shape: Tuple[int, int]     # (H, W)
+    timings_ms: Dict[str, float]
+    # Extra (not in the original spec, safe to ignore): per-pass landmarks in
+    # original pixels and their names, for debugging and confidence tuning.
+    passes: List[LandmarkResult] = field(default_factory=list)
+    pass_names: List[str] = field(default_factory=list)
+    # Method 2 (second opinion), the crop step and the cross-check. All
+    # optional so code that builds a MeasureResult by hand keeps working.
+    centerline: Any = None                         # CenterlineResult or None (method 2 disabled)
+    crop: Optional[CropDecision] = None            # None when the crop step is disabled
+    crop_box: Optional[Tuple[int, int, int, int]] = None   # x0, y0, x1, y1 actually used
+    crosscheck: Dict[str, float] = field(default_factory=dict)
+    # Straighten-then-detect (experimental option, see spinecobb.straighten):
+    # what was decided and the angles of the path that was NOT reported.
+    straighten: Dict[str, Any] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# Augmentations. Each returns (augmented image, inverse point mapping).
+# --------------------------------------------------------------------------
+PointMap = Callable[[np.ndarray], np.ndarray]   # (N,4,2) aug coords -> original coords
+
+
+def _identity_map(lm: np.ndarray) -> np.ndarray:
+    return lm
+
+
+def _aug_identity(img: np.ndarray) -> Tuple[np.ndarray, PointMap]:
+    return img, _identity_map
+
+
+def _aug_hflip(img: np.ndarray) -> Tuple[np.ndarray, PointMap]:
+    w = img.shape[1]
+    flipped = np.ascontiguousarray(img[:, ::-1])
+
+    def unflip(lm: np.ndarray) -> np.ndarray:
+        out = lm.copy()
+        out[..., 0] = (w - 1.0) - out[..., 0]
+        # image-left in the flipped image is image-right in the original
+        return out[:, [TR, TL, BR, BL], :]
+
+    return flipped, unflip
+
+
+def _gamma_lut(gamma: float) -> np.ndarray:
+    x = np.arange(256, dtype=np.float64) / 255.0
+    return np.clip(np.round(255.0 * np.power(x, gamma)), 0, 255).astype(np.uint8)
+
+
+def _aug_gamma(gamma: float) -> Callable[[np.ndarray], Tuple[np.ndarray, PointMap]]:
+    lut = _gamma_lut(gamma)
+
+    def f(img: np.ndarray) -> Tuple[np.ndarray, PointMap]:
+        return cv2.LUT(img, lut), _identity_map
+
+    return f
+
+
+def _aug_clahe(img: np.ndarray) -> Tuple[np.ndarray, PointMap]:
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    if img.ndim == 2:
+        return clahe.apply(img), _identity_map
+    if img.shape[2] == 1:
+        return clahe.apply(img[..., 0])[..., None], _identity_map
+    gray = cv2.cvtColor(img[..., :3], cv2.COLOR_BGR2GRAY)
+    eq = cv2.cvtColor(clahe.apply(gray), cv2.COLOR_GRAY2BGR)
+    if img.shape[2] == 4:
+        eq = np.concatenate([eq, img[..., 3:]], axis=2)
+    return eq, _identity_map
+
+
+def _aug_shrink(img: np.ndarray, scale: float = SHRINK_SCALE) -> Tuple[np.ndarray, PointMap]:
+    h, w = img.shape[:2]
+    nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    small = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+    if small.ndim == 2 and img.ndim == 3:
+        small = small[..., None]
+    ox, oy = (w - nw) // 2, (h - nh) // 2
+    canvas = np.zeros_like(img)
+    canvas[oy:oy + nh, ox:ox + nw] = small
+    sx, sy = nw / float(w), nh / float(h)
+
+    def unshrink(lm: np.ndarray) -> np.ndarray:
+        out = lm.copy()
+        # cv2.resize maps pixel centres: x_new = (x_old + 0.5) * s - 0.5
+        out[..., 0] = (out[..., 0] - ox + 0.5) / sx - 0.5
+        out[..., 1] = (out[..., 1] - oy + 0.5) / sy - 0.5
+        return out
+
+    return canvas, unshrink
+
+
+TTA_PASSES: List[Tuple[str, Callable[[np.ndarray], Tuple[np.ndarray, PointMap]]]] = [
+    ("identity", _aug_identity),
+    ("hflip", _aug_hflip),
+    ("gamma_dark", _aug_gamma(GAMMA_DARK)),
+    ("gamma_bright", _aug_gamma(GAMMA_BRIGHT)),
+    ("clahe", _aug_clahe),
+    ("shrink_pad", _aug_shrink),
+]
+
+
+# --------------------------------------------------------------------------
+def _as_result(res: LandmarkResult) -> LandmarkResult:
+    lm = np.asarray(res.landmarks, dtype=np.float32).reshape(-1, 4, 2)
+    sc = np.asarray(res.scores, dtype=np.float32).reshape(-1)
+    if sc.shape[0] != lm.shape[0]:
+        sc = np.ones(lm.shape[0], dtype=np.float32) if sc.size == 0 else np.resize(sc, lm.shape[0]).astype(np.float32)
+    meta = getattr(res, "meta", None)
+    return LandmarkResult(landmarks=lm, scores=sc, heatmap=getattr(res, "heatmap", None),
+                          meta=dict(meta) if isinstance(meta, dict) else {})
+
+
+def fuse_passes(passes: List[LandmarkResult]) -> Tuple[LandmarkResult, List[int]]:
+    """Per-point median over the passes whose vertebra count equals the majority.
+
+    Returns the fused result and the indices of the passes used. Ties in the
+    count vote go to the count of the earliest pass (identity first).
+    """
+    if not passes:
+        return LandmarkResult(np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32)), []
+    counts = [p.landmarks.shape[0] for p in passes]
+    tally = Counter(counts)
+    best = max(tally.values())
+    majority = next(c for c in counts if tally[c] == best)
+    used = [i for i, c in enumerate(counts) if c == majority]
+    lm = np.median(np.stack([passes[i].landmarks for i in used]), axis=0).astype(np.float32)
+    sc = np.median(np.stack([passes[i].scores for i in used]), axis=0).astype(np.float32)
+    heat = passes[used[0]].heatmap
+    return LandmarkResult(landmarks=lm, scores=sc, heatmap=heat), used
+
+
+def vertebra_names(n: int) -> List[str]:
+    if n == len(VERTEBRA_NAMES):
+        return list(VERTEBRA_NAMES)
+    return ["V%d" % (i + 1) for i in range(n)]
+
+
+def _r1(x: float) -> float:
+    return float(round(float(x), 1))
+
+
+def _pt(p) -> List[float]:
+    return [_r1(p[0]), _r1(p[1])]
+
+
+class CobbPipeline:
+    def __init__(self, detector: Any = None, tta: bool = True,
+                 config: Optional[ConfidenceConfig] = None, min_curve_deg: float = 5.0,
+                 centerline: Any = None, use_centerline: bool = True, crop: bool = True,
+                 crop_framing: Any = None, straighten: Optional[bool] = None,
+                 straighten_min_deg: float = 50.0, straighten_level_select: str = "topk",
+                 straighten_refine: Optional[bool] = None):
+        """centerline: injected method-2 estimator (built lazily when None).
+        use_centerline: False disables method 2 entirely (and therefore the crop).
+        crop: False runs method 1 on the whole image (method 2 still cross-checks).
+        crop_framing: CropFraming, a path to a framing JSON, or None for the
+        packaged spinecobb/crop_framing.json (loaded lazily).
+        straighten: None = DEFAULT_STRAIGHTEN. When method 2's centreline
+        (decoded across fragments) shows a curve of at least
+        ``straighten_min_deg``, method 1 also runs on the image resampled
+        along that centreline (spine made straight) and that result, mapped
+        back to original pixels, is reported (see spinecobb.straighten)."""
+        self._detector = detector
+        self._centerline = centerline
+        self.use_centerline = bool(use_centerline)
+        self.crop = bool(crop)
+        self._framing = crop_framing if isinstance(crop_framing, CropFraming) else None
+        self._framing_path = None if isinstance(crop_framing, CropFraming) else crop_framing
+        self.tta = bool(tta)
+        self.config = config or ConfidenceConfig()
+        self.min_curve_deg = float(min_curve_deg)
+        self.straighten = DEFAULT_STRAIGHTEN if straighten is None else bool(straighten)
+        self.straighten_min_deg = float(straighten_min_deg)
+        self.straighten_level_select = str(straighten_level_select)
+        self.straighten_refine = DEFAULT_STRAIGHTEN_REFINE if straighten_refine is None else bool(straighten_refine)
+
+    @property
+    def detector(self) -> Any:
+        if self._detector is None:
+            from spinecobb.model import LandmarkDetector  # lazy: heavy, and may be absent in tests
+            self._detector = LandmarkDetector(weights=default_landmark_weights())
+        return self._detector
+
+    @property
+    def centerline(self) -> Any:
+        """Method-2 estimator; None when disabled."""
+        if not self.use_centerline:
+            return None
+        if self._centerline is None:
+            from spinecobb.centerline import CenterlineEstimator  # lazy, like the detector
+            self._centerline = CenterlineEstimator()
+        return self._centerline
+
+    @property
+    def framing(self) -> CropFraming:
+        if self._framing is None:
+            self._framing = CropFraming.load(self._framing_path)
+        return self._framing
+
+    @property
+    def crop_enabled(self) -> bool:
+        return self.use_centerline and self.crop
+
+    @property
+    def model_name(self) -> str:
+        name = getattr(self._detector, "name", None)
+        return name if isinstance(name, str) and name else DEFAULT_MODEL_NAME
+
+    def pass_specs(self) -> List[Tuple[str, Callable[[np.ndarray], Tuple[np.ndarray, PointMap]]]]:
+        return list(TTA_PASSES) if self.tta else [TTA_PASSES[0]]
+
+    def run_passes(self, image: np.ndarray) -> Tuple[List[str], List[LandmarkResult], float]:
+        """Run every augmentation through the detector; landmarks in original pixels.
+
+        Returns (pass names, results, total inference ms).
+        """
+        det = self.detector
+        names: List[str] = []
+        results: List[LandmarkResult] = []
+        infer_ms = 0.0
+        for name, aug in self.pass_specs():
+            aug_img, inverse = aug(image)
+            t0 = time.perf_counter()
+            raw = det.predict(aug_img)
+            infer_ms += (time.perf_counter() - t0) * 1000.0
+            res = _as_result(raw)
+            lm = inverse(res.landmarks.astype(np.float64)).astype(np.float32) if res.landmarks.shape[0] else res.landmarks
+            names.append(name)
+            results.append(LandmarkResult(landmarks=lm, scores=res.scores, heatmap=res.heatmap, meta=res.meta))
+        return names, results, infer_ms
+
+    def _detect_fused(self, work: np.ndarray, to_orig: Callable[[np.ndarray], np.ndarray], h: int,
+                      level_select: Optional[str] = None):
+        """Method 1 with TTA on ``work``; landmarks mapped to original pixels by
+        ``to_orig``. Returns (names, passes, infer_ms, fused, used, cobb, pass_cobbs)."""
+        det = self.detector
+        old = getattr(det, "level_select", None)
+        if level_select is not None and old is not None:
+            det.level_select = level_select
+        try:
+            names, passes, infer_ms = self.run_passes(work)
+        finally:
+            if level_select is not None and old is not None:
+                det.level_select = old
+        passes = [LandmarkResult(landmarks=to_orig(p.landmarks) if p.landmarks.shape[0] else p.landmarks,
+                                 scores=p.scores, heatmap=p.heatmap, meta=p.meta) for p in passes]
+        fused, used = fuse_passes(passes)
+        if passes:
+            fused.meta = dict(passes[0].meta)
+        cobb = measure_curves(fused.landmarks, min_curve_deg=self.min_curve_deg, image_height=h)
+        pass_cobbs = [measure_curves(passes[i].landmarks, min_curve_deg=self.min_curve_deg, image_height=h)
+                      for i in used] if len(passes) > 1 else [cobb]
+        return names, passes, infer_ms, fused, used, cobb, pass_cobbs
+
+    def _straightened(self, image: np.ndarray, prob: Optional[np.ndarray], h: int, w: int,
+                      cl: Any = None, decision: Optional[CropDecision] = None):
+        """Straighten-then-detect. Returns (info dict, detection tuple or None, chained centreline or None)."""
+        from .straighten import chained_centerline_result, build_map, refine_centerline, warp
+        info: Dict[str, Any] = {"enabled": True, "applied": False}
+        if prob is None:
+            info["reason"] = "no centreline output"
+            return info, None, None
+        # the stock centreline when it is plausible (it does not run into the neck
+        # on full films); the fragment-chaining decoder only when the stock one
+        # was rejected as fragmented / implausible
+        stock_ok = (cl is not None and len(getattr(cl, "points", [])) >= 10
+                    and decision is not None and decision.status != "fallback")
+        ccl = cl if stock_ok else chained_centerline_result(prob, (h, w))
+        info["centreline_source"] = "stock" if stock_ok else "chained"
+        if ccl is None:
+            info["reason"] = "no chained centreline"
+            return info, None, None
+        largest = max([c.angle_deg for c in ccl.curves], default=0.0)
+        info["chained_largest_deg"] = float(largest)
+        info["chained_upper_deg"] = float(ccl.upper.angle_deg) if ccl.upper is not None else 0.0
+        info["chained_lower_deg"] = float(ccl.lower.angle_deg) if ccl.lower is not None else 0.0
+        if largest < self.straighten_min_deg:
+            info["reason"] = "centreline curve below %.0f deg" % self.straighten_min_deg
+            return info, None, ccl
+        smap = build_map(ccl.points, (h, w))
+        info.update({"map_" + k: float(v) for k, v in smap.info.items()})
+        strip = warp(image, smap)
+        if self.straighten_refine:
+            # pass 1 (no TTA) on the first strip, then re-straighten along its vertebrae
+            t0 = time.perf_counter()
+            first = _as_result(self.detector.predict(strip)) if self.detector is not None else None
+            info["refine_pass1_ms"] = (time.perf_counter() - t0) * 1000.0
+            rp = refine_centerline(smap, first.landmarks) if first is not None else None
+            info["refined"] = rp is not None
+            if rp is not None:
+                smap = build_map(rp, (h, w), sigma_frac=0.03)
+                strip = warp(image, smap)
+        det = self._detect_fused(strip, smap.to_original, h, level_select=self.straighten_level_select)
+        info["applied"] = True
+        info["reason"] = "severe curve on the centreline (%.0f deg)" % largest
+        return info, det, ccl
+
+    def measure(self, image: np.ndarray) -> MeasureResult:
+        if image is None or not isinstance(image, np.ndarray) or image.ndim not in (2, 3) or image.size == 0:
+            raise ValueError("image must be a non-empty (H,W) or (H,W,C) numpy array")
+        t_start = time.perf_counter()
+        if image.dtype != np.uint8:   # contract is uint8; be lenient with 16-bit / float input
+            image = cv2.normalize(image.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        h, w = int(image.shape[0]), int(image.shape[1])
+
+        # 1. method 2 on the whole image
+        cl, cl_ms, prob = None, 0.0, None
+        est = self.centerline
+        if est is not None:
+            t0 = time.perf_counter()
+            cl = est.predict(image)
+            cl_ms = (time.perf_counter() - t0) * 1000.0
+            prob = getattr(est, "last_prob", None)
+
+        # 2. crop box
+        decision: Optional[CropDecision] = None
+        box = None
+        if self.crop_enabled or (self.straighten and cl is not None):
+            decision = plan_crop(cl, prob, (h, w), self.framing)
+            box = decision.box if (decision.applied and self.crop_enabled) else None
+        work = crop_image(image, box) if box is not None else image
+
+        # 3. method 1 (+ TTA) on the crop, back to original pixels; or, with the
+        # experimental straighten option and a severe curve on the centreline,
+        # on the image straightened along the centreline (reported instead).
+        t0 = time.perf_counter()
+        st: Dict[str, Any] = {}
+        second = cl if est is not None else None
+        alt = None
+        if self.straighten and est is not None:
+            st, alt, ccl = self._straightened(image, prob, h, w, cl, decision)
+        if alt is not None:
+            names, passes, infer_ms, fused, used, cobb, pass_cobbs = alt
+            second = ccl
+        else:
+            to_orig = (lambda lm: to_original(lm, box)) if box is not None else _identity_map
+            names, passes, infer_ms, fused, used, cobb, pass_cobbs = self._detect_fused(work, to_orig, h)
+        infer_total_ms = (time.perf_counter() - t0) * 1000.0
+
+        # 4. confidence (with the cross-check when method 2 ran)
+        t0 = time.perf_counter()
+        conf = assess(fused, passes, cobb, pass_cobbs, (h, w), self.config,
+                      second=second, level_meta=fused.meta)
+        if st.get("applied"):
+            conf.details["straightened"] = 1.0
+        xc = crosscheck_details(cobb, second) if est is not None else {}
+        conf_ms = (time.perf_counter() - t0) * 1000.0
+        geom_ms = max(0.0, infer_total_ms - infer_ms)
+        total = (time.perf_counter() - t_start) * 1000.0
+        timings = {"total": total, "inference": infer_ms + cl_ms, "landmark_inference": infer_ms,
+                   "centerline": cl_ms, "geometry": geom_ms, "confidence": conf_ms}
+        return MeasureResult(cobb=cobb, confidence=conf, landmarks=fused, image_shape=(h, w),
+                             timings_ms=timings, passes=passes, pass_names=names,
+                             centerline=second if st.get("applied") else cl, crop=decision, crop_box=box,
+                             crosscheck=xc, straighten=st)
+
+    # ------------------------------------------------------------------ JSON
+    def _curve_json(self, c: Optional[Curve], names: List[str]) -> Optional[Dict[str, Any]]:
+        if c is None:
+            return None
+
+        def nm(i: int) -> str:
+            return names[i] if 0 <= i < len(names) else "V%d" % (i + 1)
+
+        return {
+            "angle_deg": _r1(c.angle_deg),
+            "upper_end_vertebra": nm(c.upper_end),
+            "lower_end_vertebra": nm(c.lower_end),
+            "apex_vertebra": nm(c.apex),
+            "convex_side": str(c.convex_side),
+            "region": str(c.region),
+            "upper_line": [_pt(c.upper_line[0]), _pt(c.upper_line[1])],
+            "lower_line": [_pt(c.lower_line[0]), _pt(c.lower_line[1])],
+        }
+
+    def to_json(self, result: MeasureResult) -> Dict[str, Any]:
+        lm = np.asarray(result.landmarks.landmarks, dtype=np.float64).reshape(-1, 4, 2)
+        sc = np.asarray(result.landmarks.scores, dtype=np.float64).reshape(-1)
+        names = vertebra_names(lm.shape[0])
+        h, w = result.image_shape
+        out = {
+            "upper_curve": self._curve_json(result.cobb.upper, names),
+            "lower_curve": self._curve_json(result.cobb.lower, names),
+            "all_curves": [self._curve_json(c, names) for c in result.cobb.curves],
+            "confidence": {
+                "score": float(round(float(result.confidence.score), 2)),
+                "flagged": bool(result.confidence.flagged),
+                "reasons": [str(r) for r in result.confidence.reasons],
+            },
+            "vertebrae": [
+                {"name": names[i], "corners": [_pt(p) for p in lm[i]],
+                 "score": float(round(float(sc[i]), 2)) if i < len(sc) else 0.0}
+                for i in range(lm.shape[0])
+            ],
+            "image": {"width": int(w), "height": int(h)},
+            "timings_ms": {"total": _r1(result.timings_ms.get("total", 0.0)),
+                           "inference": _r1(result.timings_ms.get("inference", 0.0))},
+            "model": {"name": self.model_name,
+                      "tta_passes": int(len(result.passes) if result.passes else len(self.pass_specs()))},
+            "second_opinion": self._second_json(result),
+            "centerline": centerline_points_json(getattr(result, "centerline", None)),
+            "crop_box": ([int(v) for v in result.crop_box]
+                         if getattr(result, "crop_box", None) is not None else None),
+        }
+        if self.straighten:   # key present only when the experimental option is on
+            out["straightened"] = self._straighten_json(result)
+        return out
+
+    def _straighten_json(self, result: MeasureResult) -> Optional[Dict[str, Any]]:
+        """None unless the straighten-then-detect path produced the reported result."""
+        st = getattr(result, "straighten", None) or {}
+        if not st.get("applied"):
+            return None
+        return {"applied": True,
+                "note": "Severe curve: the vertebrae were detected on the image straightened along the "
+                        "spine centreline and mapped back.",
+                "centreline_largest_deg": _r1(st.get("chained_largest_deg", 0.0))}
+
+    def _second_json(self, result: MeasureResult) -> Optional[Dict[str, Any]]:
+        """Method 2's angles and the agreement with method 1 (None if method 2 did not run)."""
+        cl = getattr(result, "centerline", None)
+        xc = getattr(result, "crosscheck", None) or {}
+        if cl is None or "xcheck_max_diff" not in xc:
+            return None
+
+        def ang(c: Any) -> Optional[float]:
+            return None if c is None else _r1(c.angle_deg)
+
+        thr = float(self.config.max_method_disagreement_deg)
+        mx = float(xc["xcheck_max_diff"])
+        return {"upper_angle_deg": ang(getattr(cl, "upper", None)),
+                "lower_angle_deg": ang(getattr(cl, "lower", None)),
+                "max_difference_deg": _r1(mx),
+                "agrees": bool(mx <= thr)}
+
+
+def centerline_points_json(cl: Any, max_points: int = MAX_CENTERLINE_POINTS) -> List[List[float]]:
+    """At most ``max_points`` centreline points (original pixels, top to bottom),
+    evenly spaced along the line and always including both ends."""
+    if cl is None:
+        return []
+    pts = np.asarray(getattr(cl, "points", np.zeros((0, 2))), dtype=np.float64).reshape(-1, 2)
+    if len(pts) == 0:
+        return []
+    if len(pts) > max_points:
+        idx = np.unique(np.round(np.linspace(0, len(pts) - 1, max_points)).astype(int))
+        pts = pts[idx]
+    return [_pt(p) for p in pts]

@@ -1,0 +1,29 @@
+services:
+  cobb-angle-api:
+    build:
+      context: .
+      args:
+        MODEL_PATH: weights/landmark.onnx
+        CENTERLINE_MODEL_PATH: weights/centerline.onnx
+    image: cobb-angle-api:latest
+    # The target server is x86-64; remove this line to build natively on another architecture.
+    platform: linux/amd64
+    ports:
+      # Bound to localhost: put your own reverse proxy / gateway in front.
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      # Threads for ONNX Runtime / OpenCV; set to the server's vCPU count.
+      SPINECOBB_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+      SPINECOBB_MAX_CONCURRENCY: "1"
+      # Set to "0" to remove the optional web page at /.
+      SPINECOBB_UI: "1"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # No volumes: images are processed in memory and never stored.

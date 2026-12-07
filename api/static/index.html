@@ -1,0 +1,1139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Cobb Angle Measurement</title>
+<style>
+  :root {
+    --bg: #f4f6f8;
+    --surface: #ffffff;
+    --text: #1d2733;
+    --muted: #5d6b7a;
+    --line: #dde3ea;
+    --accent: #0f766e;
+    --accent-weak: #e6f4f2;
+    --ok: #157347;
+    --ok-bg: #e7f5ec;
+    --warn: #8a5300;
+    --warn-bg: #fff4dc;
+    --warn-line: #f0c36d;
+    --err: #a3261b;
+    --err-bg: #fdecea;
+    --upper: #22d3ee;
+    --lower: #f472b6;
+    --radius: 12px;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column;
+  }
+  button, input, select { font: inherit; }
+  [hidden] { display: none !important; }
+
+  header.top {
+    display: flex; align-items: center; gap: 12px; padding: 12px 20px;
+    background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  header.top .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 17px; }
+  header.top .brand svg { flex: none; }
+  header.top .tag {
+    font-size: 12px; font-weight: 500; color: var(--accent); background: var(--accent-weak);
+    padding: 2px 8px; border-radius: 999px;
+  }
+  header.top .spacer { flex: 1; }
+  .status-pill { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa5b1; display: inline-block; }
+  .dot.ok { background: #22a06b; }
+  .dot.bad { background: #d97706; }
+
+  main { flex: 1; width: 100%; max-width: 1400px; margin: 0 auto; padding: 20px; }
+
+  /* ---------- upload ---------- */
+  .upload-wrap { max-width: 720px; margin: 4vh auto 0; }
+  .upload-wrap h1 { font-size: 24px; font-weight: 600; margin: 0 0 6px; }
+  .upload-wrap p.lead { color: var(--muted); margin: 0 0 20px; }
+  .dropzone {
+    background: var(--surface); border: 2px dashed #b9c4cf; border-radius: 16px;
+    padding: 48px 24px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .dropzone:hover, .dropzone:focus-visible { border-color: var(--accent); outline: none; }
+  .dropzone.drag { border-color: var(--accent); background: var(--accent-weak); }
+  .dropzone .big { font-size: 18px; font-weight: 600; margin: 12px 0 4px; }
+  .dropzone .small { color: var(--muted); font-size: 13px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 9px 14px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--text); cursor: pointer; font-weight: 500; min-height: 40px;
+  }
+  .btn:hover { border-color: #b9c4cf; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: #0c5f59; }
+  .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.small { padding: 6px 10px; min-height: 34px; font-size: 14px; }
+  .opts { margin-top: 14px; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 14px; justify-content: center; }
+  .privacy-note { margin-top: 18px; font-size: 13px; color: var(--muted); text-align: center; }
+
+  /* ---------- busy ---------- */
+  .busy { max-width: 560px; margin: 8vh auto 0; text-align: center; }
+  .busy .preview { max-height: 260px; max-width: 100%; border-radius: 10px; opacity: .55; filter: grayscale(1); margin-bottom: 18px; }
+  .spinner {
+    width: 44px; height: 44px; border-radius: 50%; margin: 0 auto 16px;
+    border: 4px solid #d5e3e1; border-top-color: var(--accent); animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+  .busy .stage { font-size: 18px; font-weight: 600; }
+  .busy .sub { color: var(--muted); margin-top: 4px; }
+  .progress { height: 6px; background: #e3e8ee; border-radius: 99px; overflow: hidden; margin: 16px auto 0; max-width: 360px; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+
+  .alert { border-radius: 10px; padding: 12px 14px; margin: 0 0 16px; border: 1px solid; }
+  .alert.err { background: var(--err-bg); border-color: #f3b4ad; color: var(--err); }
+
+  /* ---------- result ---------- */
+  .result { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 20px; align-items: start; }
+  .viewer { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px; border-bottom: 1px solid var(--line); }
+  .toolbar .grp { display: flex; gap: 4px; align-items: center; }
+  .toolbar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+  .toolbar label.slider { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .toolbar input[type=range] { width: 88px; accent-color: var(--accent); }
+  .toolbar .grow { flex: 1; }
+  .canvas-wrap { position: relative; height: calc(100vh - 230px); min-height: 440px; background: #0b1016; }
+  canvas#cv { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+  .hint {
+    position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+    background: rgba(15, 23, 42, .82); color: #e5edf5; font-size: 13px; padding: 6px 12px; border-radius: 999px;
+    pointer-events: none; max-width: calc(100% - 24px); text-align: center;
+  }
+
+  .panel { display: flex; flex-direction: column; gap: 14px; }
+  .badge { border-radius: var(--radius); padding: 12px 14px; border: 1px solid; }
+  .badge .title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .badge.ok { background: var(--ok-bg); border-color: #9fd6b4; color: var(--ok); }
+  .badge.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
+  .badge ul { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
+  .badge .score { font-weight: 400; font-size: 13px; opacity: .85; margin-left: auto; }
+  .agree { font-size: 13px; margin-top: -6px; padding: 0 4px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .agree .dot { width: 7px; height: 7px; }
+  .agree.ok .dot { background: #22a06b; }
+  .agree.bad { color: var(--warn); }
+  .agree.bad .dot { background: #d97706; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
+  .card .head { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--muted); font-size: 14px; }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+  .card .angle { font-size: 44px; font-weight: 650; line-height: 1.1; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .card .angle.none { font-size: 20px; font-weight: 500; color: var(--muted); margin: 10px 0 6px; }
+  .card .meta { font-size: 15px; }
+  .card .meta .k { color: var(--muted); }
+  .card .autonote { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .card .second { font-size: 13px; color: var(--muted); margin: 0 0 6px; font-variant-numeric: tabular-nums; }
+  .card .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .edited-tag {
+    margin-left: auto; font-size: 12px; font-weight: 600; color: #6b3fa0; background: #f1e9fb;
+    padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  }
+  .card.is-edited { border-color: #cdb4ec; }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .fineprint { font-size: 12px; color: var(--muted); }
+
+  footer { text-align: center; font-size: 13px; color: var(--muted); padding: 14px 20px 18px; border-top: 1px solid var(--line); background: var(--surface); }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    background: #1d2733; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 50;
+    box-shadow: 0 6px 20px rgba(0,0,0,.2);
+  }
+  .modal-bg { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: flex; align-items: center; justify-content: center; z-index: 40; padding: 16px; }
+  .modal { background: var(--surface); border-radius: var(--radius); padding: 16px; width: min(640px, 100%); }
+  .modal textarea { width: 100%; height: 300px; font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+
+  @media (max-width: 960px) {
+    main { padding: 12px; }
+    .result { grid-template-columns: 1fr; }
+    .canvas-wrap { height: 68vh; min-height: 360px; }
+    .toolbar input[type=range] { width: 84px; }
+    .card .angle { font-size: 38px; }
+    .readouts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  }
+  @media (max-width: 560px) {
+    header.top { padding: 10px 12px; }
+    header.top .brand span.full { display: none; }
+    .readouts { grid-template-columns: 1fr; }
+    .dropzone { padding: 36px 16px; }
+  }
+  .readouts { display: flex; flex-direction: column; gap: 14px; }
+  @media (max-width: 960px) { .readouts { display: grid; } }
+  @media (max-width: 560px) { .readouts { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+      <rect width="26" height="26" rx="7" fill="#0f766e"/>
+      <g fill="#fff"><rect x="9" y="4" width="8" height="3.2" rx="1.2"/><rect x="9.6" y="8.6" width="8" height="3.2" rx="1.2"/><rect x="9.8" y="13.2" width="8" height="3.2" rx="1.2"/><rect x="9.2" y="17.8" width="8" height="3.2" rx="1.2"/></g>
+    </svg>
+    <span>Cobb Angle <span class="full">Measurement</span></span>
+    <span class="tag">Proof of concept</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="status-pill" id="status"><span class="dot"></span><span>Connecting…</span></div>
+</header>
+
+<main>
+  <div id="err" class="alert err" role="alert" hidden></div>
+
+  <!-- ===================== upload ===================== -->
+  <section id="view-upload">
+    <div class="upload-wrap">
+      <h1>Measure scoliosis curves</h1>
+      <p class="lead">Upload a frontal (PA or AP) spine X-ray. The system finds the vertebrae and measures the upper (thoracic) and lower (lumbar) Cobb angles. You can check and correct every line.</p>
+      <div id="drop" class="dropzone" tabindex="0" role="button" aria-label="Choose an X-ray image to upload">
+        <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+        <div class="big">Drop an X-ray here, or click to choose a file</div>
+        <div class="small">JPEG, PNG, TIFF, BMP, WebP or DICOM (.dcm) · up to 25 MB</div>
+      </div>
+      <input id="file" type="file" accept="image/*,.dcm,.dicom,application/dicom" hidden>
+      <div class="opts">
+        <label><input type="checkbox" id="tta" checked> Thorough analysis (more accurate, slower)</label>
+      </div>
+      <p class="privacy-note">The image is processed on this server only, in memory. It is not stored and is not sent anywhere else.</p>
+    </div>
+  </section>
+
+  <!-- ===================== busy ===================== -->
+  <section id="view-busy" hidden>
+    <div class="busy" aria-live="polite">
+      <img id="busy-preview" class="preview" alt="" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <div class="stage" id="busy-stage">Uploading…</div>
+      <div class="sub" id="busy-sub">This usually takes from a few seconds up to a minute.</div>
+      <div class="progress"><div id="busy-bar"></div></div>
+      <div class="sub" id="busy-time" style="margin-top:10px;font-variant-numeric:tabular-nums"></div>
+    </div>
+  </section>
+
+  <!-- ===================== result ===================== -->
+  <section id="view-result" class="result" hidden>
+    <div class="viewer">
+      <div class="toolbar">
+        <div class="grp">
+          <button class="btn small" id="z-out" title="Zoom out" aria-label="Zoom out">−</button>
+          <button class="btn small" id="z-in" title="Zoom in" aria-label="Zoom in">+</button>
+          <button class="btn small" id="z-fit" title="Fit image to view">Fit</button>
+        </div>
+        <div class="sep"></div>
+        <label class="slider" title="Brightness (display only)">Brightness <input type="range" id="bright" min="-100" max="100" value="0"></label>
+        <label class="slider" title="Contrast (display only)">Contrast <input type="range" id="contrast" min="-100" max="100" value="0"></label>
+        <button class="btn small" id="adj-reset" title="Reset brightness and contrast">Reset</button>
+        <div class="grow"></div>
+        <label class="slider" id="ov-wrap" title="Show the overlay drawn by the server"><input type="checkbox" id="show-ov"> Server overlay</label>
+        <button class="btn small" id="edit-toggle" aria-pressed="false">Correct lines</button>
+      </div>
+      <div class="canvas-wrap" id="wrap">
+        <canvas id="cv" aria-label="X-ray with vertebrae and Cobb lines"></canvas>
+        <div class="hint" id="hint">Scroll or pinch to zoom · drag to move the image</div>
+      </div>
+    </div>
+
+    <aside class="panel">
+      <div id="badge" class="badge"></div>
+      <div id="agree" class="agree" hidden></div>
+      <div class="readouts">
+        <div class="card" id="card-upper"></div>
+        <div class="card" id="card-lower"></div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="reset" disabled>Reset to automatic</button>
+        <button class="btn primary" id="copy">Copy result</button>
+        <button class="btn" id="download">Download JSON</button>
+        <button class="btn" id="again">New image</button>
+      </div>
+      <div class="fineprint" id="timings"></div>
+    </aside>
+  </section>
+</main>
+
+<footer>Proof of concept. Not a medical device. Measurements must be confirmed by a clinician.</footer>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<div id="modal" class="modal-bg" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-title" style="font-weight:600;margin-bottom:8px">Copy the result</div>
+    <div class="fineprint" style="margin-bottom:8px">Automatic copying is not available in this browser (the page is not served over HTTPS). The text below is selected: press Ctrl+C (or ⌘C) to copy it.</div>
+    <textarea id="modal-text" readonly></textarea>
+    <div style="text-align:right;margin-top:10px"><button class="btn" id="modal-close">Close</button></div>
+  </div>
+</div>
+
+<!-- Pure geometry, no DOM. Extracted and unit-tested under node by tests/test_api.py. -->
+<script id="cobb-math">
+var CobbMath = (function () {
+  "use strict";
+  // Order the two endpoints left -> right so a line's direction is defined by
+  // the line itself, not by which end the user grabbed.
+  function orient(line) {
+    var a = line[0], b = line[1];
+    if (b[0] < a[0] || (b[0] === a[0] && b[1] < a[1])) return [b, a];
+    return [a, b];
+  }
+  // Signed tilt versus image horizontal, degrees in (-90, 90]. Positive means the
+  // right end is lower in the image (y grows downwards).
+  function tiltDeg(line) {
+    var l = orient(line);
+    var dx = l[1][0] - l[0][0], dy = l[1][1] - l[0][1];
+    if (dx === 0 && dy === 0) return 0;
+    return Math.atan2(dy, dx) * 180 / Math.PI;
+  }
+  // Cobb angle between two endplate lines = difference of their tilts. For
+  // ordinary (roughly horizontal) endplates this is the acute angle between the
+  // lines: two lines 10 degrees apart give 10, never 170, whichever way their
+  // endpoints were ordered. Severe curves where the endplates tilt opposite ways
+  // by more than 45 degrees each correctly give more than 90.
+  function cobbAngle(l1, l2) {
+    var d = Math.abs(tiltDeg(l1) - tiltDeg(l2));
+    if (d > 180) d = 360 - d;
+    return d;
+  }
+  function midpoint(l) { return [(l[0][0] + l[1][0]) / 2, (l[0][1] + l[1][1]) / 2]; }
+  // Convexity in image coordinates. With the upper endplate rising to the right and
+  // the lower endplate falling to the right, the curve bulges to the image right.
+  function convexSide(upperLine, lowerLine) {
+    return tiltDeg(upperLine) < tiltDeg(lowerLine) ? "right" : "left";
+  }
+  function center(v) {
+    var c = v.corners, x = 0, y = 0;
+    for (var i = 0; i < c.length; i++) { x += c[i][0]; y += c[i][1]; }
+    return [x / c.length, y / c.length];
+  }
+  // Corners are [TL, TR, BL, BR].
+  function endplate(v, which) {
+    var c = v.corners;
+    return which === "top" ? [c[0], c[1]] : [c[2], c[3]];
+  }
+  // Index of the vertebra whose superior ("top") or inferior ("bottom") endplate
+  // is closest to the given line's midpoint; -1 if there are no vertebrae.
+  function nearestVertebra(line, verts, which) {
+    var m = midpoint(line), best = -1, bd = Infinity;
+    for (var i = 0; i < (verts || []).length; i++) {
+      var e = midpoint(endplate(verts[i], which));
+      var d = (e[0] - m[0]) * (e[0] - m[0]) + (e[1] - m[1]) * (e[1] - m[1]);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+  // Apex: vertebra between the end vertebrae furthest from the chord joining them.
+  function apexIndex(verts, i, j) {
+    if (i < 0 || j < 0 || !verts || !verts.length) return -1;
+    if (i > j) { var t = i; i = j; j = t; }
+    var a = center(verts[i]), b = center(verts[j]);
+    var dx = b[0] - a[0], dy = b[1] - a[1], n = Math.hypot(dx, dy) || 1;
+    var best = Math.round((i + j) / 2), bd = -1;
+    for (var k = i + 1; k < j; k++) {
+      var c = center(verts[k]);
+      var d = Math.abs((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / n;
+      if (d > bd) { bd = d; best = k; }
+    }
+    return best;
+  }
+  function lineAt(deg, cx, cy, len) {
+    var r = deg * Math.PI / 180, h = (len || 100) / 2;
+    return [[cx - h * Math.cos(r), cy - h * Math.sin(r)], [cx + h * Math.cos(r), cy + h * Math.sin(r)]];
+  }
+  function selfTest() {
+    var fails = [];
+    function eq(name, got, want) { if (Math.abs(got - want) > 1e-6) fails.push(name + ": got " + got + ", want " + want); }
+    function rev(l) { return [l[1], l[0]]; }
+    var h = lineAt(0, 0, 0), t10 = lineAt(10, 0, 50);
+    eq("horizontal vs 10deg", cobbAngle(h, t10), 10);
+    eq("reversed endpoints still 10, not 170", cobbAngle(h, rev(t10)), 10);
+    eq("both reversed", cobbAngle(rev(h), rev(t10)), 10);
+    eq("-5 vs +5", cobbAngle(lineAt(-5, 0, 0), rev(lineAt(5, 0, 80))), 10);
+    eq("parallel", cobbAngle(lineAt(30, 0, 0), rev(lineAt(30, 9, 9))), 0);
+    eq("severe 100", cobbAngle(lineAt(-50, 0, 0), lineAt(50, 0, 300)), 100);
+    eq("symmetric 42", cobbAngle(lineAt(-21, 0, 0), rev(lineAt(21, 0, 300))), 42);
+    eq("vertical-ish rev", cobbAngle(lineAt(89, 0, 0), rev(lineAt(89, 5, 0))), 0);
+    if (convexSide(lineAt(-10, 0, 0), lineAt(10, 0, 100)) !== "right") fails.push("convex right");
+    if (convexSide(lineAt(12, 0, 0), rev(lineAt(-8, 0, 100))) !== "left") fails.push("convex left");
+    return { passed: fails.length === 0, failures: fails };
+  }
+  return {
+    orient: orient, tiltDeg: tiltDeg, cobbAngle: cobbAngle, midpoint: midpoint,
+    convexSide: convexSide, center: center, endplate: endplate,
+    nearestVertebra: nearestVertebra, apexIndex: apexIndex, lineAt: lineAt, selfTest: selfTest
+  };
+})();
+if (typeof module !== "undefined" && module.exports) { module.exports = CobbMath; }
+</script>
+
+<script>
+(function () {
+  "use strict";
+  var M = CobbMath;
+  var st = M.selfTest();
+  if (!st.passed && window.console) console.error("CobbMath self-test failed", st.failures);
+
+  var MAX_BYTES = 25 * 1024 * 1024;
+  var KEYS = ["upper", "lower"];
+  var TITLE = { upper: "Upper curve (thoracic)", lower: "Lower curve (lumbar)" };
+  var SHORT = { upper: "Upper", lower: "Lower" };
+  var REGION = { upper: "thoracic", lower: "lumbar" };
+  var COLOR = { upper: "#22d3ee", lower: "#f472b6" };
+  var DISCLAIMER = "Proof of concept. Not a medical device. Measurements must be confirmed by a clinician.";
+
+  function $(id) { return document.getElementById(id); }
+  var cv = $("cv"), ctx = cv.getContext("2d"), wrap = $("wrap");
+  var S = null;                       // state of the current result
+  var view = { s: 1, tx: 0, ty: 0, cw: 0, ch: 0, moved: false };
+  var busy = false;
+  var coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+
+  // ------------------------------------------------------------------ status
+  function health() {
+    fetch("/api/health", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+      var el = $("status");
+      el.innerHTML = "";
+      var d = document.createElement("span"); d.className = "dot " + (j.model_loaded ? "ok" : "bad");
+      var t = document.createElement("span"); t.textContent = j.model_loaded ? "Ready" : "Model not loaded";
+      el.appendChild(d); el.appendChild(t);
+    }).catch(function () {
+      $("status").innerHTML = '<span class="dot bad"></span><span>Server unreachable</span>';
+    });
+  }
+  health();
+
+  // ------------------------------------------------------------------ views
+  function show(name) {
+    $("view-upload").hidden = name !== "upload";
+    $("view-busy").hidden = name !== "busy";
+    $("view-result").hidden = name !== "result";
+  }
+  function showError(msg) {
+    var e = $("err");
+    if (!msg) { e.hidden = true; e.textContent = ""; return; }
+    e.textContent = msg; e.hidden = false;
+  }
+  function toast(msg) {
+    var t = $("toast"); t.textContent = msg; t.hidden = false;
+    clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2200);
+  }
+
+  // ------------------------------------------------------------------ upload
+  var drop = $("drop"), fileInput = $("file");
+  drop.addEventListener("click", function () { fileInput.click(); });
+  drop.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+  fileInput.addEventListener("change", function () { if (fileInput.files[0]) upload(fileInput.files[0]); fileInput.value = ""; });
+  ["dragenter", "dragover"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) { e.preventDefault(); if (!busy) drop.classList.add("drag"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    document.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("drag"); });
+  });
+  document.addEventListener("drop", function (e) {
+    if (busy) return;
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) upload(f);
+  });
+  $("again").addEventListener("click", function () { showError(null); show("upload"); });
+
+  function upload(file) {
+    if (busy) return;
+    showError(null);
+    if (file.size > MAX_BYTES) { showError("This file is larger than 25 MB. Please export a smaller image."); return; }
+    busy = true;
+    show("busy");
+    var prev = $("busy-preview"), url = null;
+    prev.hidden = true;
+    if (/^image\/(jpeg|png|webp|bmp|gif)$/.test(file.type)) {
+      url = URL.createObjectURL(file);
+      prev.onload = function () { prev.hidden = false; };
+      prev.onerror = function () { prev.hidden = true; };
+      prev.src = url;
+    }
+    var t0 = Date.now();
+    $("busy-stage").textContent = "Uploading…";
+    $("busy-bar").style.width = "0%";
+    $("busy-time").textContent = "";
+    var timer = setInterval(function () {
+      $("busy-time").textContent = Math.round((Date.now() - t0) / 1000) + " s";
+    }, 500);
+
+    var fd = new FormData();
+    fd.append("file", file, file.name || "upload");
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/measure?tta=" + ($("tta").checked ? "true" : "false"));
+    xhr.responseType = "text";
+    xhr.timeout = 5 * 60 * 1000;
+    xhr.upload.onprogress = function (e) {
+      if (e.lengthComputable) $("busy-bar").style.width = Math.round(100 * e.loaded / e.total) + "%";
+    };
+    xhr.upload.onload = function () {
+      $("busy-bar").style.width = "100%";
+      $("busy-stage").textContent = "Analysing the X-ray…";
+      $("busy-sub").textContent = "Finding the vertebrae and measuring the curves. This can take up to a minute.";
+    };
+    function finish() {
+      busy = false; clearInterval(timer);
+      if (url) { URL.revokeObjectURL(url); prev.removeAttribute("src"); }
+    }
+    xhr.onload = function () {
+      finish();
+      var body = null;
+      try { body = JSON.parse(xhr.responseText); } catch (e) { body = null; }
+      if (xhr.status === 200 && body) {
+        loadResult(body).catch(function (err) {
+          if (window.console) console.error(err);
+          show("upload"); showError("The result could not be displayed.");
+        });
+      } else {
+        show("upload");
+        var msg = (body && body.detail) ? body.detail : ("The server returned an error (" + xhr.status + ").");
+        if (typeof msg !== "string") msg = "The upload was rejected (" + xhr.status + ").";
+        showError(msg);
+      }
+    };
+    xhr.onerror = function () { finish(); show("upload"); showError("Could not reach the server. Check the connection and try again."); };
+    xhr.ontimeout = function () { finish(); show("upload"); showError("The measurement took too long. Please try again, or untick “Thorough analysis”."); };
+    xhr.send(fd);
+  }
+
+  // ------------------------------------------------------------------ result model
+  function clonePts(l) { return [[+l[0][0], +l[0][1]], [+l[1][0], +l[1][1]]]; }
+  function curveFromJson(c) {
+    if (!c) return null;
+    return {
+      lines: [clonePts(c.upper_line), clonePts(c.lower_line)],
+      angle: +c.angle_deg,
+      upperEnd: c.upper_end_vertebra, lowerEnd: c.lower_end_vertebra, apex: c.apex_vertebra,
+      convex: c.convex_side, region: c.region, source: "automatic"
+    };
+  }
+  function cloneCurve(c) {
+    if (!c) return null;
+    var o = {}; for (var k in c) o[k] = c[k];
+    o.lines = [clonePts(c.lines[0]), clonePts(c.lines[1])];
+    return o;
+  }
+  function loadImage(src) {
+    return new Promise(function (res, rej) {
+      var im = new Image();
+      im.onload = function () { res(im); };
+      im.onerror = function () { rej(new Error("image decode failed")); };
+      im.src = src;
+    });
+  }
+
+  function loadResult(p) {
+    var W = p.image && p.image.width, H = p.image && p.image.height;
+    var jobs = [p.display_jpeg_base64 ? loadImage("data:image/jpeg;base64," + p.display_jpeg_base64) : Promise.resolve(null),
+                p.overlay_png_base64 ? loadImage("data:image/png;base64," + p.overlay_png_base64) : Promise.resolve(null)];
+    return Promise.all(jobs).then(function (imgs) {
+      var img = imgs[0] || imgs[1];
+      if (!img) throw new Error("no image in response");
+      W = W || Math.round(img.naturalWidth / (p.overlay_scale || 1));
+      H = H || Math.round(img.naturalHeight / (p.overlay_scale || 1));
+      S = {
+        p: p, W: W, H: H, img: img, ov: imgs[1], verts: p.vertebrae || [],
+        auto: { upper: curveFromJson(p.upper_curve), lower: curveFromJson(p.lower_curve) },
+        cur: {}, edit: false, showOv: false, bright: 0, contrast: 0, adj: null, base: null
+      };
+      KEYS.forEach(function (k) { S.cur[k] = cloneCurve(S.auto[k]); });
+      $("bright").value = 0; $("contrast").value = 0;
+      $("show-ov").checked = false;
+      $("ov-wrap").hidden = !imgs[1];
+      setEdit(false);
+      show("result");
+      view.moved = false;
+      resize();
+      renderPanel();
+      draw();
+    });
+  }
+
+  function anyEdited() {
+    return KEYS.some(function (k) { var c = S.cur[k]; return c && c.source !== "automatic"; });
+  }
+
+  function recompute(key) {
+    var c = S.cur[key];
+    var l0 = c.lines[0], l1 = c.lines[1];
+    var upper = M.midpoint(l0)[1] <= M.midpoint(l1)[1] ? l0 : l1;
+    var lower = upper === l0 ? l1 : l0;
+    c.angle = M.cobbAngle(l0, l1);
+    c.convex = M.convexSide(upper, lower);
+    var iu = M.nearestVertebra(upper, S.verts, "top");
+    var il = M.nearestVertebra(lower, S.verts, "bottom");
+    c.upperEnd = iu >= 0 ? S.verts[iu].name : null;
+    c.lowerEnd = il >= 0 ? S.verts[il].name : null;
+    var ia = M.apexIndex(S.verts, iu, il);
+    c.apex = ia >= 0 ? S.verts[ia].name : null;
+    c.region = c.region || REGION[key];
+    if (c.source === "automatic") c.source = "edited_by_reviewer";
+  }
+
+  // ------------------------------------------------------------------ panel
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]; }); }
+  function fmtAngle(a) { return (Math.round(a * 10) / 10).toFixed(1); }
+
+  function renderBadge() {
+    var c = S.p.confidence || {};
+    var b = $("badge");
+    var score = (typeof c.score === "number") ? '<span class="score">confidence ' + Math.round(c.score * 100) + "%</span>" : "";
+    if (c.flagged) {
+      b.className = "badge warn";
+      var reasons = (c.reasons || []).map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("");
+      b.innerHTML = '<div class="title">Needs review' + score + "</div>" + (reasons ? "<ul>" + reasons + "</ul>" : "");
+    } else {
+      b.className = "badge ok";
+      b.innerHTML = '<div class="title">Automatic measurement' + score + "</div>";
+    }
+  }
+
+  function renderCard(key) {
+    var el = $("card-" + key), c = S.cur[key], a = S.auto[key];
+    var tag = "";
+    if (c && c.source === "edited_by_reviewer") tag = '<span class="edited-tag">Edited by reviewer</span>';
+    if (c && c.source === "added_by_reviewer") tag = '<span class="edited-tag">Added by reviewer</span>';
+    var html = '<div class="head"><span class="swatch" style="background:' + COLOR[key] + '"></span>' + TITLE[key] + tag + "</div>";
+    if (!c) {
+      html += '<div class="angle none">Not detected</div>' + secondHtml(key) +
+        '<div class="row"><button class="btn small" data-act="add" data-key="' + key + '">Add curve manually</button></div>';
+    } else {
+      var ends = (c.upperEnd || "?") + " to " + (c.lowerEnd || "?");
+      html += '<div class="angle">' + fmtAngle(c.angle) + "°</div>" + secondHtml(key) +
+        '<div class="meta"><span class="k">End vertebrae</span> ' + esc(ends) + "</div>" +
+        '<div class="meta"><span class="k">Convex side</span> ' + esc(c.convex || "?") +
+        (c.apex ? ' <span class="k">· apex</span> ' + esc(c.apex) : "") + "</div>";
+      if (c.source === "edited_by_reviewer" && a) {
+        html += '<div class="autonote">Automatic value: ' + fmtAngle(a.angle) + "° (" + esc((a.upperEnd || "?") + " to " + (a.lowerEnd || "?")) + ")</div>";
+      }
+      if (c.source === "added_by_reviewer") {
+        html += '<div class="row"><button class="btn small" data-act="remove" data-key="' + key + '">Remove this curve</button></div>';
+      }
+    }
+    el.innerHTML = html;
+    el.classList.toggle("is-edited", !!(c && c.source !== "automatic"));
+  }
+
+  // Second, independent measurement (spine-centreline method). Shown for
+  // reference only; the reported angle is always the one between the drawn lines.
+  function secondHtml(key) {
+    var so = S.p.second_opinion;
+    if (!so) return "";
+    var v = so[key + "_angle_deg"];
+    var txt = (typeof v === "number") ? fmtAngle(v) + "°" : "not detected";
+    return '<div class="second" title="Independent measurement from the spine centreline; for comparison only">Second method: ' + txt + "</div>";
+  }
+
+  function curveDiffs() {
+    var so = S.p.second_opinion || {};
+    var out = {};
+    KEYS.forEach(function (k) {
+      var a = S.auto[k] ? S.auto[k].angle : 0, b = (typeof so[k + "_angle_deg"] === "number") ? so[k + "_angle_deg"] : 0;
+      out[k] = Math.abs(a - b);
+    });
+    return out;
+  }
+
+  function renderAgreement() {
+    var el = $("agree"), so = S.p.second_opinion;
+    if (!so) { el.hidden = true; el.innerHTML = ""; return; }
+    var d = curveDiffs(), worst = d.lower > d.upper ? "lower" : "upper";
+    var mx = (typeof so.max_difference_deg === "number") ? so.max_difference_deg : Math.max(d.upper, d.lower);
+    el.className = "agree " + (so.agrees ? "ok" : "bad");
+    el.innerHTML = '<span class="dot"></span><span>' + (so.agrees
+      ? "Both measurement methods agree (largest difference " + fmtAngle(mx) + "°)"
+      : "The two measurement methods disagree by " + fmtAngle(mx) + "° on the " + worst + " curve") + "</span>";
+    el.hidden = false;
+  }
+
+  function renderTimings() {
+    var p = S.p, t = p.timings_ms || {}, m = p.model || {};
+    var parts = [];
+    if (typeof t.total === "number") parts.push("Processed in " + (t.total / 1000).toFixed(1) + " s" +
+      (typeof t.inference === "number" ? " (model " + (t.inference / 1000).toFixed(1) + " s)" : ""));
+    if (m.name) parts.push(esc(m.name) + (m.tta_passes ? " · " + m.tta_passes + " TTA passes" : ""));
+    if (p.image) parts.push(p.image.width + "×" + p.image.height + " px");
+    if (p.request_id) parts.push("ref " + esc(p.request_id));
+    $("timings").innerHTML = parts.join(" · ");
+  }
+
+  function renderPanel() {
+    renderBadge();
+    renderAgreement();
+    KEYS.forEach(renderCard);
+    renderTimings();
+    $("reset").disabled = !anyEdited();
+  }
+
+  document.querySelector(".readouts").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-act]");
+    if (!b || !S) return;
+    var key = b.getAttribute("data-key");
+    if (b.getAttribute("data-act") === "add") addManual(key);
+    if (b.getAttribute("data-act") === "remove") { S.cur[key] = null; renderPanel(); draw(); }
+  });
+
+  function vertByName(name) {
+    for (var i = 0; i < S.verts.length; i++) if (S.verts[i].name === name) return S.verts[i];
+    return null;
+  }
+  function addManual(key) {
+    var lines;
+    var spec = key === "upper" ? ["T5", "T11"] : ["T12", "L4"];
+    var vu = vertByName(spec[0]), vl = vertByName(spec[1]);
+    if (vu && vl) {
+      lines = [clonePts(M.endplate(vu, "top")), clonePts(M.endplate(vl, "bottom"))];
+    } else {
+      var W = S.W, H = S.H;
+      var fr = key === "upper" ? [0.28, 0.48] : [0.58, 0.78];
+      var cx = W / 2, len = Math.max(40, W * 0.12);
+      if (S.verts.length) {
+        var xs = S.verts.map(function (v) { return M.center(v)[0]; });
+        cx = xs.reduce(function (a, b) { return a + b; }, 0) / xs.length;
+      }
+      lines = [M.lineAt(-5, cx, H * fr[0], len), M.lineAt(5, cx, H * fr[1], len)];
+    }
+    S.cur[key] = { lines: lines, angle: 0, upperEnd: null, lowerEnd: null, apex: null, convex: null, region: REGION[key], source: "added_by_reviewer" };
+    recompute(key);
+    setEdit(true);
+    renderPanel(); draw();
+    toast("Drag the handles onto the end-vertebra endplates");
+  }
+
+  $("reset").addEventListener("click", function () {
+    if (!S) return;
+    KEYS.forEach(function (k) { S.cur[k] = cloneCurve(S.auto[k]); });
+    renderPanel(); draw();
+    toast("Reset to the automatic measurement");
+  });
+
+  // ------------------------------------------------------------------ export
+  function curveOut(c) {
+    if (!c) return null;
+    var l0 = c.lines[0], l1 = c.lines[1];
+    var up = M.midpoint(l0)[1] <= M.midpoint(l1)[1] ? l0 : l1, lo = up === l0 ? l1 : l0;
+    function r(l) { return l.map(function (p) { return [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]; }); }
+    return {
+      angle_deg: Math.round(c.angle * 10) / 10,
+      upper_end_vertebra: c.upperEnd, lower_end_vertebra: c.lowerEnd, apex_vertebra: c.apex,
+      convex_side: c.convex, region: c.region,
+      upper_line: r(up), lower_line: r(lo),
+      source: c.source
+    };
+  }
+  function resultJson() {
+    var p = S.p;
+    return {
+      request_id: p.request_id || null,
+      exported_at: new Date().toISOString(),
+      image: p.image,
+      reviewed_by_human: anyEdited(),
+      final: { upper_curve: curveOut(S.cur.upper), lower_curve: curveOut(S.cur.lower) },
+      automatic: {
+        upper_curve: p.upper_curve, lower_curve: p.lower_curve, all_curves: p.all_curves,
+        confidence: p.confidence, model: p.model, timings_ms: p.timings_ms,
+        second_opinion: p.second_opinion || null, crop_box: p.crop_box || null
+      },
+      note: DISCLAIMER
+    };
+  }
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return legacyCopy(text); });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.top = "-1000px"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select(); ta.setSelectionRange(0, text.length);
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  $("copy").addEventListener("click", function () {
+    if (!S) return;
+    var text = JSON.stringify(resultJson(), null, 2);
+    copyText(text).then(function (ok) {
+      if (ok) { toast("Result copied to the clipboard"); return; }
+      $("modal-text").value = text; $("modal").hidden = false;
+      $("modal-text").focus(); $("modal-text").select();
+    });
+  });
+  $("modal-close").addEventListener("click", function () { $("modal").hidden = true; });
+  $("download").addEventListener("click", function () {
+    if (!S) return;
+    var blob = new Blob([JSON.stringify(resultJson(), null, 2)], { type: "application/json" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "cobb-result-" + (S.p.request_id || "export") + ".json";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+
+  // ------------------------------------------------------------------ brightness / contrast
+  var adjPending = false;
+  function scheduleAdjust() {
+    if (adjPending) return;
+    adjPending = true;
+    requestAnimationFrame(function () { adjPending = false; applyAdjust(); draw(); });
+  }
+  function applyAdjust() {
+    var b = +$("bright").value, c = +$("contrast").value;
+    S.bright = b; S.contrast = c;
+    if (b === 0 && c === 0) return;
+    var img = S.img, w = img.naturalWidth, h = img.naturalHeight;
+    if (!S.base) {
+      var t = document.createElement("canvas"); t.width = w; t.height = h;
+      var tc = t.getContext("2d"); tc.drawImage(img, 0, 0);
+      S.base = tc.getImageData(0, 0, w, h);
+      S.adj = document.createElement("canvas"); S.adj.width = w; S.adj.height = h;
+    }
+    var cf = Math.pow(2, c / 40), off = b * 1.4, lut = new Uint8ClampedArray(256);
+    for (var i = 0; i < 256; i++) lut[i] = (i - 128) * cf + 128 + off;
+    var src = S.base.data, out = new ImageData(w, h), d = out.data;
+    for (var j = 0; j < src.length; j += 4) {
+      d[j] = lut[src[j]]; d[j + 1] = lut[src[j + 1]]; d[j + 2] = lut[src[j + 2]]; d[j + 3] = 255;
+    }
+    S.adj.getContext("2d").putImageData(out, 0, 0);
+  }
+  $("bright").addEventListener("input", function () { if (S) scheduleAdjust(); });
+  $("contrast").addEventListener("input", function () { if (S) scheduleAdjust(); });
+  $("adj-reset").addEventListener("click", function () { $("bright").value = 0; $("contrast").value = 0; if (S) scheduleAdjust(); });
+  $("show-ov").addEventListener("change", function () {
+    if (!S) return;
+    S.showOv = $("show-ov").checked;
+    if (S.showOv) setEdit(false);
+    draw();
+  });
+
+  // ------------------------------------------------------------------ view transform
+  function resize() {
+    var dpr = window.devicePixelRatio || 1;
+    var r = wrap.getBoundingClientRect();
+    view.cw = Math.max(1, r.width); view.ch = Math.max(1, r.height);
+    cv.width = Math.round(view.cw * dpr); cv.height = Math.round(view.ch * dpr);
+    if (S && !view.moved) fit();
+    draw();
+  }
+  function fitScale() { return Math.min(view.cw / S.W, view.ch / S.H) * 0.96; }
+  function fit() {
+    if (!S) return;
+    view.s = fitScale();
+    view.tx = (view.cw - S.W * view.s) / 2;
+    view.ty = (view.ch - S.H * view.s) / 2;
+    view.moved = false;
+  }
+  function zoomAt(sx, sy, f) {
+    var fs = fitScale();
+    var ns = Math.min(Math.max(view.s * f, fs * 0.5), Math.max(fs * 25, 8));
+    var k = ns / view.s;
+    view.tx = sx - (sx - view.tx) * k;
+    view.ty = sy - (sy - view.ty) * k;
+    view.s = ns; view.moved = true;
+  }
+  function toScreen(p) { return [p[0] * view.s + view.tx, p[1] * view.s + view.ty]; }
+  function toImage(x, y) { return [(x - view.tx) / view.s, (y - view.ty) / view.s]; }
+  if (window.ResizeObserver) new ResizeObserver(function () { if (S && !$("view-result").hidden) resize(); }).observe(wrap);
+  window.addEventListener("resize", function () { if (S) resize(); });
+
+  $("z-in").addEventListener("click", function () { if (S) { zoomAt(view.cw / 2, view.ch / 2, 1.4); draw(); } });
+  $("z-out").addEventListener("click", function () { if (S) { zoomAt(view.cw / 2, view.ch / 2, 1 / 1.4); draw(); } });
+  $("z-fit").addEventListener("click", function () { if (S) { fit(); draw(); } });
+
+  // ------------------------------------------------------------------ drawing
+  var drawPending = false;
+  function draw() {
+    if (drawPending) return;
+    drawPending = true;
+    requestAnimationFrame(function () { drawPending = false; drawNow(); });
+  }
+  function drawNow() {
+    var dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#0b1016";
+    ctx.fillRect(0, 0, view.cw, view.ch);
+    if (!S) return;
+    var src = S.showOv && S.ov ? S.ov : ((S.bright || S.contrast) && S.adj ? S.adj : S.img);
+    ctx.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(src, view.tx, view.ty, S.W * view.s, S.H * view.s);
+    if (S.showOv && S.ov) return;
+    drawCenterline();
+    drawVertebrae();
+    KEYS.forEach(function (k) { if (S.cur[k]) drawCurve(k, S.cur[k]); });
+  }
+
+  // Method 2's spine centreline: thin and faint, context only.
+  function drawCenterline() {
+    var pts = S.p.centerline || [];
+    if (pts.length < 2) return;
+    ctx.save();
+    ctx.lineWidth = 1.25; ctx.setLineDash([]);
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(226, 232, 240, .45)";
+    ctx.beginPath();
+    for (var i = 0; i < pts.length; i++) {
+      var q = toScreen(pts[i]);
+      if (i === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawVertebrae() {
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.font = "600 11px -apple-system, Segoe UI, Roboto, Arial, sans-serif";
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (var i = 0; i < S.verts.length; i++) {
+      var v = S.verts[i], c = v.corners;
+      if (!c || c.length < 4) continue;
+      var tl = toScreen(c[0]), tr = toScreen(c[1]), bl = toScreen(c[2]), br = toScreen(c[3]);
+      var low = typeof v.score === "number" && v.score < 0.5;
+      ctx.beginPath();
+      ctx.moveTo(tl[0], tl[1]); ctx.lineTo(tr[0], tr[1]); ctx.lineTo(br[0], br[1]); ctx.lineTo(bl[0], bl[1]); ctx.closePath();
+      ctx.setLineDash(low ? [4, 3] : []);
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = low ? "rgba(251, 191, 36, .9)" : "rgba(74, 222, 128, .75)";
+      ctx.stroke();
+      var hgt = Math.abs((bl[1] + br[1]) / 2 - (tl[1] + tr[1]) / 2);
+      if (hgt >= 9 && v.name) {
+        var x = Math.min(tl[0], bl[0]) - 6, y = (tl[1] + bl[1]) / 2;
+        ctx.setLineDash([]);
+        ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,.75)";
+        ctx.strokeText(v.name, x, y);
+        ctx.fillStyle = low ? "#fcd34d" : "#bbf7d0";
+        ctx.fillText(v.name, x, y);
+      }
+    }
+    ctx.restore();
+  }
+
+  function showHint(text) {
+    var h = $("hint");
+    h.textContent = text; h.hidden = false;
+    clearTimeout(showHint._t);
+    showHint._t = setTimeout(function () { h.hidden = true; }, 7000);
+  }
+
+  function handleR() { return coarse ? 11 : 7; }
+
+  function drawCurve(key, c) {
+    var col = COLOR[key];
+    ctx.save();
+    ctx.lineCap = "round";
+    var maxX = -Infinity, minX = Infinity, sumY = 0;
+    c.lines.forEach(function (l) {
+      var a = toScreen(l[0]), b = toScreen(l[1]);
+      var dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+      var ext = Math.max(30, len * 0.45);
+      // dashed extension so the angle is easy to read by eye
+      ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5; ctx.strokeStyle = col; ctx.globalAlpha = 0.7;
+      ctx.beginPath(); ctx.moveTo(a[0] - ux * ext, a[1] - uy * ext); ctx.lineTo(b[0] + ux * ext, b[1] + uy * ext); ctx.stroke();
+      ctx.globalAlpha = 1; ctx.setLineDash([]);
+      ctx.lineWidth = 6; ctx.strokeStyle = "rgba(0,0,0,.55)";
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      ctx.lineWidth = 3; ctx.strokeStyle = col;
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      if (S.edit) {
+        [a, b].forEach(function (p) {
+          ctx.beginPath(); ctx.arc(p[0], p[1], handleR(), 0, Math.PI * 2);
+          ctx.fillStyle = "#ffffff"; ctx.fill();
+          ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
+        });
+      }
+      maxX = Math.max(maxX, a[0], b[0]); minX = Math.min(minX, a[0], b[0]);
+      sumY += (a[1] + b[1]) / 2;
+    });
+    // angle label
+    var text = SHORT[key] + " " + fmtAngle(c.angle) + "°" + (c.source !== "automatic" ? " (edited)" : "");
+    ctx.font = "700 15px -apple-system, Segoe UI, Roboto, Arial, sans-serif";
+    var tw = ctx.measureText(text).width, bw = tw + 16, bh = 26;
+    var x = maxX + 24, y = sumY / 2 - bh / 2;
+    if (x + bw > view.cw - 6) x = minX - 24 - bw;
+    x = Math.max(6, Math.min(x, view.cw - bw - 6));
+    y = Math.max(6, Math.min(y, view.ch - bh - 6));
+    ctx.fillStyle = "rgba(15, 23, 42, .86)";
+    roundRect(x, y, bw, bh, 6); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = col; ctx.stroke();
+    ctx.fillStyle = col; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillText(text, x + 8, y + bh / 2 + 1);
+    ctx.restore();
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+  }
+
+  // ------------------------------------------------------------------ edit mode
+  function setEdit(on) {
+    if (S) S.edit = on;
+    var b = $("edit-toggle");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.textContent = on ? "Done correcting" : "Correct lines";
+    showHint(on
+      ? "Drag the round handles to move line ends, or drag a line to move it · drag elsewhere to pan"
+      : "Scroll or pinch to zoom · drag to move the image");
+    if (on && S && S.showOv) { S.showOv = false; $("show-ov").checked = false; }
+    draw();
+  }
+  $("edit-toggle").addEventListener("click", function () { if (S) setEdit(!S.edit); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { if (!$("modal").hidden) $("modal").hidden = true; else if (S && S.edit) setEdit(false); }
+  });
+
+  function distToSeg(p, a, b) {
+    var dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    var t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+  }
+  function hitTest(x, y, touch) {
+    if (!S || !S.edit) return null;
+    var tolH = touch ? 24 : 13, tolL = touch ? 16 : 8, best = null, bd = Infinity;
+    KEYS.forEach(function (k) {
+      var c = S.cur[k]; if (!c) return;
+      c.lines.forEach(function (l, li) {
+        l.forEach(function (p, pi) {
+          var s = toScreen(p), d = Math.hypot(s[0] - x, s[1] - y);
+          if (d <= tolH && d < bd) { bd = d; best = { type: "handle", key: k, li: li, pi: pi }; }
+        });
+      });
+    });
+    if (best) return best;
+    KEYS.forEach(function (k) {
+      var c = S.cur[k]; if (!c) return;
+      c.lines.forEach(function (l, li) {
+        var d = distToSeg([x, y], toScreen(l[0]), toScreen(l[1]));
+        if (d <= tolL && d < bd) { bd = d; best = { type: "line", key: k, li: li }; }
+      });
+    });
+    return best;
+  }
+
+  // ------------------------------------------------------------------ pointer input (mouse + touch + pen)
+  var pointers = new Map();
+  var drag = null;   // {type: handle|line|pan|pinch, ...}
+
+  function localXY(e) { var r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  function pinchInfo() {
+    var ps = Array.from(pointers.values());
+    return { d: Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1]) || 1, m: [(ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2] };
+  }
+
+  cv.addEventListener("pointerdown", function (e) {
+    if (!S) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    var p = localXY(e);
+    pointers.set(e.pointerId, p);
+    if (pointers.size === 2) {
+      var pi = pinchInfo();
+      drag = { type: "pinch", d: pi.d, m: pi.m };
+      return;
+    }
+    if (pointers.size > 2) return;
+    var hit = hitTest(p[0], p[1], e.pointerType !== "mouse");
+    if (hit) {
+      drag = hit; drag.last = toImage(p[0], p[1]);
+      cv.style.cursor = "grabbing";
+    } else {
+      drag = { type: "pan", last: p };
+      cv.style.cursor = "grabbing";
+    }
+  });
+
+  cv.addEventListener("pointermove", function (e) {
+    if (!S) return;
+    var p = localXY(e);
+    if (!pointers.has(e.pointerId)) {
+      // hover feedback (mouse)
+      var h = hitTest(p[0], p[1], false);
+      cv.style.cursor = h ? (h.type === "handle" ? "pointer" : "move") : "grab";
+      return;
+    }
+    pointers.set(e.pointerId, p);
+    if (!drag) return;
+    if (drag.type === "pinch" && pointers.size >= 2) {
+      var pi = pinchInfo();
+      view.tx += pi.m[0] - drag.m[0]; view.ty += pi.m[1] - drag.m[1];
+      zoomAt(pi.m[0], pi.m[1], pi.d / drag.d);
+      drag.d = pi.d; drag.m = pi.m; view.moved = true;
+      draw();
+    } else if (drag.type === "pan") {
+      view.tx += p[0] - drag.last[0]; view.ty += p[1] - drag.last[1];
+      drag.last = p; view.moved = true;
+      draw();
+    } else if (drag.type === "handle" || drag.type === "line") {
+      var ip = toImage(p[0], p[1]);
+      ip[0] = Math.max(0, Math.min(S.W, ip[0])); ip[1] = Math.max(0, Math.min(S.H, ip[1]));
+      var c = S.cur[drag.key];
+      if (!c) return;
+      if (drag.type === "handle") {
+        c.lines[drag.li][drag.pi] = ip;
+      } else {
+        var dx = ip[0] - drag.last[0], dy = ip[1] - drag.last[1];
+        c.lines[drag.li] = c.lines[drag.li].map(function (q) { return [q[0] + dx, q[1] + dy]; });
+      }
+      drag.last = ip;
+      recompute(drag.key);
+      renderCard(drag.key);
+      $("reset").disabled = !anyEdited();
+      draw();
+    }
+  });
+
+  function endPointer(e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    try { cv.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (pointers.size === 1) {
+      // continue as a pan with the remaining finger
+      drag = { type: "pan", last: Array.from(pointers.values())[0] };
+    } else if (pointers.size === 0) {
+      drag = null;
+      cv.style.cursor = "grab";
+    }
+  }
+  cv.addEventListener("pointerup", endPointer);
+  cv.addEventListener("pointercancel", endPointer);
+  cv.addEventListener("lostpointercapture", function (e) { if (pointers.has(e.pointerId)) endPointer(e); });
+
+  cv.addEventListener("wheel", function (e) {
+    if (!S) return;
+    e.preventDefault();
+    var p = localXY(e);
+    var dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    zoomAt(p[0], p[1], Math.exp(-dy * 0.0015));
+    draw();
+  }, { passive: false });
+  cv.addEventListener("dblclick", function () { if (S && !S.edit) { fit(); draw(); } });
+  // Safari: stop page-level pinch zoom gestures on the canvas
+  cv.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+
+  // expose for manual debugging in the console only
+  window.__cobb = { state: function () { return S; }, resultJson: function () { return S && resultJson(); }, selfTest: M.selfTest };
+})();
+</script>
+</body>
+</html>
