@@ -48,6 +48,13 @@ ORIENT_MARGIN = 0.3      # method-2 quality margin needed to turn away from the 
 DESKEW_MIN_DEG = 4.0     # level the spine axis when no film outline was found ...
 DESKEW_MAX_DEG = 30.0    # ... and it leans by this much
 GREY_MAX_AREA = 0.8      # grey input: largest film quad area (fraction of the frame) accepted
+# No film outline with the upright spine: retry with the centreline of the
+# best quarter / half turn (photos taken sideways).
+SPINE_ROTATIONS = True
+# Still none: accept the best outline without the spine-containment check.
+QUAD_FALLBACK = True
+# No outline at all: full photometric clean-up anyway (default: global stretch only).
+NOFOUND_CLEAN = False
 PHOTO_CHROMA = 1.0       # mean |chroma| (grey levels); at or below it the input is grey and left untouched
 
 
@@ -465,7 +472,9 @@ def _orient_eval(est: Any, img: np.ndarray) -> Tuple[float, float]:
 
 
 def rectify_photo(image: np.ndarray, orient: Any = None, force: bool = False,
-                  clean: bool = True) -> RectifyResult:
+                  clean: bool = True,
+                  spine_rotations: Optional[bool] = None,
+                  fallback_unconstrained: Optional[bool] = None) -> RectifyResult:
     """See the module docstring. ``orient``: optional centreline estimator used
     to choose between upright candidates. ``force``: treat as a photo even
     without colour or a film quad (orientation + photometric clean-up)."""
@@ -488,6 +497,32 @@ def rectify_photo(image: np.ndarray, orient: Any = None, force: bool = False,
         except Exception:
             spine = None
     quad, qinfo = find_film_quad(g, spine=spine)
+    use_rot = SPINE_ROTATIONS if spine_rotations is None else bool(spine_rotations)
+    if quad is None and orient is not None and use_rot:
+        # the spine model expects an upright film: on a photo turned by a quarter
+        # (or upside down) its centreline is poor and the containment check
+        # rejects the right outline. Retry with the best spine over the turns.
+        best = None
+        for kk in (1, 3, 2):
+            try:
+                gr = np.ascontiguousarray(np.rot90(g, kk))
+                cl = orient.predict(gr)
+                q_ = float(getattr(cl, "quality", 0.0))
+                pts = np.asarray(getattr(cl, "points", np.zeros((0, 2))), np.float64).reshape(-1, 2)
+            except Exception:
+                continue
+            if len(pts) >= 10 and q_ >= SPINE_CHECK_QUALITY and (best is None or q_ > best[0]):
+                Hinv = np.linalg.inv(_rot90_h(kk, w, h))
+                hom = np.hstack([pts, np.ones((len(pts), 1))]) @ Hinv.T
+                best = (q_, kk, (hom[:, :2] / hom[:, 2:3]).astype(np.float32))
+        if best is not None:
+            quad, qinfo = find_film_quad(g, spine=best[2])
+            qinfo["spine_turns"] = int(best[1])
+    use_fb = QUAD_FALLBACK if fallback_unconstrained is None else bool(fallback_unconstrained)
+    if quad is None and spine is not None and use_fb:
+        quad, qinfo2 = find_film_quad(g, spine=None)
+        if quad is not None:
+            qinfo = dict(qinfo2, spine_fallback=True)
     info: Dict[str, Any] = {"chroma": round(chroma, 2), **qinfo}
     if quad is not None and chroma <= PHOTO_CHROMA and not force and (
             qinfo.get("border_sides", 0) > 0 or qinfo.get("area_frac", 1.0) > GREY_MAX_AREA):
@@ -583,7 +618,7 @@ def rectify_photo(image: np.ndarray, orient: Any = None, force: bool = False,
                 out = cv2.warpAffine(out, M, (nw, nh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
                 H = np.vstack([M, [0, 0, 1.0]]) @ H
                 info["deskew_deg"] = round(-ang, 2)
-    if clean and quad is not None:
+    if clean and (quad is not None or NOFOUND_CLEAN):
         out, pinfo = _clean_photometric(out)
         info.update(pinfo)
     elif clean:

@@ -46,14 +46,15 @@ A colour photo of a film (on a lightbox, against a window, or on a monitor) take
 
 Measured on 216 simulated photos that played no part in tuning. We have not yet measured a real phone photo.
 
-| | Before this update | Now |
+| | First version | Now |
 |---|---|---|
-| Labelled curves within 10° | 47.6% | 74.5% |
-| Both angles within 10° | 31.9% | 63.0% |
-| Labelled curves within 10°, easy / medium / hard photos | 66% / 48% / 30% | 88% / 74% / 64% |
+| Labelled curves within 10° | 47.6% | 79.8% |
+| Both angles within 10° | 31.9% | 68.5% |
+| Labelled curves within 10°, easy / medium / hard photos | 66% / 48% / 30% | 86% / 79% / 74% |
 
 - **Photos are clearly less accurate than clean films.** Well-framed photos with little tilt and glare do much better than the rest.
-- **Review flag on photos:** 76% of photo results are flagged. Of the unflagged ones, 87% were within 10°, so an unflagged photo result still needs a look.
+- **Review flag on photos:** 75% of photo results are flagged. Of the unflagged ones, 87% were within 10°, so an unflagged photo result still needs a look. Making the flag more selective is the next piece of work.
+- **Small or heavily compressed images:** `photo=always` sends every image through the photo path. An outside test on small, web-quality X-ray images found this helped. On high-resolution films the standard path is more accurate, so it is not the default.
 - **Send the original colour photo.** A photo converted to grey before upload is treated as a clean X-ray and skips this path.
 - **For a good photo:** fill the frame with the film, hold the phone parallel to it, and avoid reflections.
 - A photo takes about 6 seconds on 2 CPU threads.

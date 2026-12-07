@@ -209,6 +209,9 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     model when it is missing or cannot be loaded) and the photo review-flag
     thresholds in spinecobb/photo_gate.json; SPINECOBB_PHOTO_GATE=0 switches
     photos to the standard thresholds (default: spinecobb.pipeline.DEFAULT_PHOTO_GATE).
+    SPINECOBB_PHOTO_MODE=auto|always|never is the default of the ``photo`` query
+    parameter (which uploads take the photo path; default "auto", or "never"
+    when SPINECOBB_RECTIFY=0). An invalid value is logged and ignored.
 
     If the centreline model cannot be loaded the service still measures with
     the landmark model alone (no crop, no cross-check); /api/health shows it.
@@ -236,6 +239,12 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
             from spinecobb.pipeline import DEFAULT_RECTIFY
 
             kw["rectify"] = _env_flag("SPINECOBB_RECTIFY", DEFAULT_RECTIFY)
+        pm = os.environ.get("SPINECOBB_PHOTO_MODE", "").strip().lower()
+        if pm and "photo_mode" in inspect.signature(CobbPipeline).parameters:
+            if pm in PHOTO_MODES:
+                kw["photo_mode"] = pm
+            else:
+                log.error("SPINECOBB_PHOTO_MODE=%r is not one of %s; using the default", pm, ", ".join(PHOTO_MODES))
         if "photo_gate" in inspect.signature(CobbPipeline).parameters:
             from spinecobb.pipeline import DEFAULT_PHOTO_GATE
 
@@ -285,6 +294,16 @@ def _model_status(pl: Any) -> Dict[str, Any]:
                        "loaded": bool(use_cl and cl is not None), "weights": wname(cl)},
         "crop": bool(pl is not None and use_cl and cl is not None and getattr(pl, "crop", False)),
     }
+
+
+PHOTO_MODES = ("auto", "always", "never")
+
+
+def _measure_supports(pipeline: Any, name: str) -> bool:
+    try:
+        return name in inspect.signature(pipeline.measure).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def _measure_supports_tta(pipeline: Any) -> bool:
@@ -376,7 +395,7 @@ def create_app(
                 "crop_enabled": st["crop"]}
 
     @app.post("/api/measure")
-    async def measure(request: Request, tta: bool = True):
+    async def measure(request: Request, tta: bool = True, photo: Optional[str] = None):
         rid = uuid.uuid4().hex[:12]
         t0 = time.perf_counter()
         st = request.app.state
@@ -389,6 +408,13 @@ def create_app(
         if st.pipeline is None:
             done("model_not_loaded", 503)
             return _error(503, "The measurement model is not loaded on this server. Please contact the administrator.", rid)
+
+        photo_mode = None if photo is None else photo.strip().lower()
+        if photo_mode is not None and photo_mode not in PHOTO_MODES:
+            done("bad_photo_mode", 422)
+            return _error(422, "Invalid value for 'photo': use auto, always or never.", rid)
+        mkw: Dict[str, Any] = ({"photo_mode": photo_mode}
+                               if photo_mode is not None and _measure_supports(st.pipeline, "photo_mode") else {})
 
         try:
             body = await _read_body_capped(request, MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD)
@@ -411,17 +437,17 @@ def create_app(
             dims = f"{w}x{h}"
             pl = st.pipeline
             if st.tta_kwarg:
-                result = pl.measure(image, tta=tta)
+                result = pl.measure(image, tta=tta, **mkw)
             elif hasattr(pl, "tta"):
                 with st.attr_lock:
                     old = pl.tta
                     pl.tta = bool(tta)
                     try:
-                        result = pl.measure(image)
+                        result = pl.measure(image, **mkw)
                     finally:
                         pl.tta = old
             else:
-                result = pl.measure(image)
+                result = pl.measure(image, **mkw)
             payload = _jsonable(pl.to_json(result))
             # a rectified phone photo: every coordinate refers to the rectified film
             rimg = getattr(result, "display_image", None)

@@ -23,6 +23,8 @@ services:
       SPINECOBB_MAX_CONCURRENCY: "1"
       # Colour photos of a film: find, straighten and even out the film first ("0" = off).
       SPINECOBB_RECTIFY: "1"
+      # Default of the ?photo= query parameter: auto | always | never.
+      SPINECOBB_PHOTO_MODE: "auto"
       # Review-flag thresholds tuned for photos ("0" = the standard thresholds; see README).
       SPINECOBB_PHOTO_GATE: "1"
       # Set to "0" to remove the optional web page at /.

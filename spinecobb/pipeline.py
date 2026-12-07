@@ -70,6 +70,20 @@ DEFAULT_STRAIGHTEN_REFINE = False
 # Phone-photo film finder / rectifier (spinecobb.rectify) before everything
 # else; the API can override it with $SPINECOBB_RECTIFY.
 DEFAULT_RECTIFY = True
+# Which uploads take the photo path: "auto" (colour photos of a film, decided by
+# spinecobb.rectify), "always" (every image, grey films included: film finding,
+# normalisation, photo corner model and photo flag thresholds) or "never".
+# CobbPipeline(photo_mode=...), measure(image, photo_mode=...); the API reads
+# $SPINECOBB_PHOTO_MODE and the ``photo`` query parameter.
+PHOTO_MODES = ("auto", "always", "never")
+DEFAULT_PHOTO_MODE = "auto"
+
+
+def check_photo_mode(mode: Any) -> str:
+    m = str(mode).strip().lower()
+    if m not in PHOTO_MODES:
+        raise ValueError("photo mode must be one of %s, got %r" % (", ".join(PHOTO_MODES), mode))
+    return m
 # Looser review-flag thresholds for rectified phone photos, fitted on the
 # development half of a phone-photo test set (tuning tooling, not part of this
 # release). On by default: on the held-out half 86.8% of the photos they left
@@ -264,7 +278,7 @@ class CobbPipeline:
                  straighten_min_deg: float = 50.0, straighten_level_select: str = "topk",
                  straighten_refine: Optional[bool] = None, rectify: Optional[bool] = None,
                  photo_config: Any = "default", photo_detector: Any = None,
-                 photo_gate: Optional[bool] = None):
+                 photo_gate: Optional[bool] = None, photo_mode: Optional[str] = None):
         """centerline: injected method-2 estimator (built lazily when None).
         use_centerline: False disables method 2 entirely (and therefore the crop).
         crop: False runs method 1 on the whole image (method 2 still cross-checks).
@@ -292,6 +306,10 @@ class CobbPipeline:
         # undo perspective / rotation, grey + flatten lighting (spinecobb.rectify);
         # a plain film without colour or an inner film outline is left as it is.
         self.rectify = DEFAULT_RECTIFY if rectify is None else bool(rectify)
+        # photo_mode: None = DEFAULT_PHOTO_MODE, or "never" when rectify is off;
+        # measure(photo_mode=...) overrides it per call
+        self.photo_mode = (check_photo_mode(photo_mode) if photo_mode is not None
+                           else (DEFAULT_PHOTO_MODE if self.rectify else "never"))
         # gate thresholds for rectified photos. photo_gate: None = DEFAULT_PHOTO_GATE;
         # with it off, photo_config="default" means the ordinary config. With it
         # on, "default" = packaged photo_gate.json (if present). An explicit
@@ -454,20 +472,24 @@ class CobbPipeline:
         info["reason"] = "severe curve on the centreline (%.0f deg)" % largest
         return info, det, ccl
 
-    def measure(self, image: np.ndarray) -> MeasureResult:
+    def measure(self, image: np.ndarray, photo_mode: Optional[str] = None) -> MeasureResult:
         if image is None or not isinstance(image, np.ndarray) or image.ndim not in (2, 3) or image.size == 0:
             raise ValueError("image must be a non-empty (H,W) or (H,W,C) numpy array")
         t_start = time.perf_counter()
         if image.dtype != np.uint8:   # contract is uint8; be lenient with 16-bit / float input
             image = cv2.normalize(image.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-        rect: Dict[str, Any] = {}
+        mode = self.photo_mode if photo_mode is None else check_photo_mode(photo_mode)
+        rect: Dict[str, Any] = {"mode": mode, "applied": False}
         rect_ms = 0.0
-        if self.rectify:
+        if mode != "never":
             from .rectify import rectify_photo
             t0 = time.perf_counter()
-            rr = rectify_photo(image, orient=self.centerline)
+            rr = rectify_photo(image, orient=self.centerline, force=(mode == "always"))
             rect_ms = (time.perf_counter() - t0) * 1000.0
-            rect = {"enabled": True, "applied": bool(rr.applied), "H": np.asarray(rr.H).tolist(), **rr.info}
+            # H: uploaded-image pixels -> rectified-film pixels, including any
+            # quarter / half turn and deskew
+            rect = {"enabled": True, **rr.info, "mode": mode, "applied": bool(rr.applied),
+                    "H": np.asarray(rr.H).tolist()}
             if rr.applied:
                 image = rr.image
         h, w = int(image.shape[0]), int(image.shape[1])
@@ -584,8 +606,20 @@ class CobbPipeline:
         }
         if self.straighten:   # key present only when the experimental option is on
             out["straightened"] = self._straighten_json(result)
+        rc = getattr(result, "rectify", None) or {}
+        applied = bool(rc.get("applied"))
+        # every coordinate above (vertebra corners, curve lines, centreline,
+        # crop box) and ``image`` are in this pixel space
+        out["coordinate_space"] = "rectified" if applied else "uploaded"
+        H = np.asarray(rc["H"], np.float64) if applied and rc.get("H") is not None else None
+        out["rectification"] = {
+            "applied": applied,
+            "mode": str(rc.get("mode", self.photo_mode)),
+            "H": None if H is None else [[float(v) for v in row] for row in H],
+            "H_inv": None if H is None else [[float(v) for v in row] for row in np.linalg.inv(H)],
+            "rectified_size": {"width": int(w), "height": int(h)} if applied else None,
+        }
         if self.rectify:      # key present only when the rectifier option is on
-            rc = getattr(result, "rectify", None) or {}
             out["rectified"] = None if not rc.get("applied") else {
                 "applied": True,
                 "note": "Photo of a film: the film was located, straightened and converted to grey; "

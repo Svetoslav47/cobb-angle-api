@@ -117,13 +117,23 @@ Request:
   runs the corner model on six variants of the image and fuses them; `false` runs
   one pass (faster, and the pass-agreement checks of the confidence gate have
   nothing to compare).
+- Query parameter `photo` (`auto`, `always` or `never`; default
+  `SPINECOBB_PHOTO_MODE`, which defaults to `auto`): which uploads take the
+  [phone-photo path](#phone-photos). `auto` decides from the colour of the image;
+  `always` sends every image through it, grey films included (film finding,
+  straightening and lighting correction, the photo corner model and the photo
+  review thresholds); `never` measures every image as a film. Any other value
+  is a 422.
 
 ```sh
 curl -sS -F "file=@xray.jpg" http://127.0.0.1:8000/api/measure
 curl -sS -F "file=@xray.jpg" "http://127.0.0.1:8000/api/measure?tta=false"
+curl -sS -F "file=@photo.jpg" "http://127.0.0.1:8000/api/measure?photo=always"
 ```
 
-See `examples/measure.sh` and `examples/client.py` (standard-library Python client).
+See `examples/measure.sh`, `examples/client.py` (standard-library Python client)
+and `examples/map_to_photo.py` (maps the returned points back onto an uploaded
+phone photo).
 
 Response `200` (a real response, trimmed: one of 17 vertebrae, one of 3 curves, two
 of 60 centreline points, base64 strings shortened):
@@ -162,6 +172,8 @@ of 60 centreline points, base64 strings shortened):
   "centerline": [[520.1, 115.4], [524.2, 154.9]],
   "crop_box": null,
   "rectified": null,
+  "coordinate_space": "uploaded",
+  "rectification": {"applied": false, "mode": "auto", "H": null, "H_inv": null, "rectified_size": null},
   "display_jpeg_base64": "/9j/4AAQ...",
   "overlay_png_base64": "iVBORw0K...",
   "overlay_scale": 0.6331838565022422,
@@ -169,8 +181,14 @@ of 60 centreline points, base64 strings shortened):
 }
 ```
 
-All coordinates are `[x, y]` in pixels of the uploaded image (origin top-left), or,
-for a phone photo, of the straightened film (see `rectified`).
+All coordinates are `[x, y]` in pixels, origin top-left, in the space named by
+`coordinate_space`: `"uploaded"` = pixels of the uploaded image (every image that
+did not take the photo path); `"rectified"` = pixels of the straightened film
+(a phone photo, or any image sent with `photo=always`). This applies to the
+vertebra corners, the curve lines, the centreline, the crop box and the `image`
+size; `display_jpeg_base64` and the overlay then show the straightened film, so
+the points line up with them. To draw on the user's original photo, map the
+points with `rectification.H_inv` (see [Phone photos](#phone-photos)).
 
 | Field | Meaning |
 |---|---|
@@ -186,17 +204,19 @@ for a phone photo, of the straightened film (see `rectified`).
 | `confidence.flagged` | `true` = the result needs review before use (see [Reading the result](#reading-the-result)). |
 | `confidence.reasons` | Human-readable reasons for the flag; empty when not flagged. |
 | `vertebrae` | T1..L5: `corners` in the order top-left, top-right, bottom-left, bottom-right; `score` is the detector's confidence for that vertebra. |
-| `image` | Size of the decoded image. |
+| `image` | Size of the image the coordinates refer to: the decoded upload, or the straightened film when `coordinate_space` is `"rectified"`. |
 | `timings_ms` | Server-side processing time; `inference` is the model time. |
 | `model` | Name of the corner model and number of augmented passes used. |
 | `second_opinion` | Angles from method 2 (centreline) and `max_difference_deg` between the two methods over the upper and lower curve; `agrees` is `true` when it is at most 10 degrees. `null` if method 2 is disabled or did not load. |
 | `centerline` | Up to 60 points of method 2's spine centreline, top to bottom; `[]` if unavailable. |
 | `crop_box` | `[x0, y0, x1, y1]` of the crop method 1 ran on, or `null` when the whole image was used. |
-| `display_jpeg_base64` | The decoded image as JPEG, longest side at most 1600 px (`SPINECOBB_OVERLAY_MAX_SIDE`). Used by the page; drop it if you do not need it. |
+| `display_jpeg_base64` | The decoded image (for a photo: the straightened grey film) as JPEG, longest side at most 1600 px (`SPINECOBB_OVERLAY_MAX_SIDE`). Used by the page; drop it if you do not need it. |
 | `overlay_png_base64` | The same image with the measurement drawn on it, PNG, or `null` if drawing failed. |
-| `overlay_scale` | Factor from original-image pixels to the returned images' pixels. |
+| `overlay_scale` | Factor from coordinate pixels (see `coordinate_space`) to the returned images' pixels. |
 | `request_id` | Also sent as the `X-Request-ID` header and written to the server log. |
 | `rectified` | `null` for a grey image. For a phone photo: `applied: true`, a `note`, `film_outline_found` (whether the edges of the film were found and perspective removed) and `quarter_turns` (how often the film was turned by 90 degrees to stand upright). Absent when `SPINECOBB_RECTIFY=0`. |
+| `coordinate_space` | `"uploaded"` or `"rectified"`: the pixel space of every coordinate in the response (see above). |
+| `rectification` | Always present. `applied`: whether the image took the photo path. `mode`: the `photo` mode used. `H`: 3x3 matrix (row-major) from uploaded-image pixels to straightened-film pixels, including any quarter or half turn; `H_inv`: its inverse (straightened film to uploaded image). Apply as `[x', y', w'] = H [x, y, 1]`, point = `(x'/w', y'/w')`. `rectified_size`: `{width, height}` of the straightened film. `H`, `H_inv` and `rectified_size` are `null` when `applied` is `false`. |
 | `straightened` | Present only when `SPINECOBB_STRAIGHTEN=1`: `null`, or an object noting that the experimental straightening path produced the result. |
 
 The two base64 images make the response large (about 1.6 MB for the example above).
@@ -264,19 +284,43 @@ screen) is handled before the measurement:
    centreline cross-check and the angles work as for any other image.
 
 All coordinates in the response, and the two returned images, then refer to the
-straightened film, not to the uploaded photo. The response has a `rectified`
-object (see the field table); `film_outline_found: false` means the edges of the
-film were not found, so perspective could not be removed and the angles can be
-off by more than usual.
+straightened film, not to the uploaded photo (`coordinate_space: "rectified"`).
+`rectification.H_inv` maps them back onto the uploaded photo;
+`examples/map_to_photo.py` shows how. A real example:
 
-How the service decides an upload is a photo: it measures the colour in the
+```json
+"coordinate_space": "rectified",
+"rectification": {
+  "applied": true, "mode": "auto",
+  "H":     [[1.0245, 0.0248, -474.1987], [-0.0311, 1.0653, -173.3032], [-1.1e-05, 2.9e-05, 1.0]],
+  "H_inv": [[0.9799, -0.0352, 458.5495], [0.0302, 0.9333, 176.0517], [1e-05, -2.7e-05, 0.9999]],
+  "rectified_size": {"width": 1017, "height": 2280}
+}
+```
+
+The response also has a `rectified` object (see the field table);
+`film_outline_found: false` means the edges of the film were not found, so
+perspective could not be removed and the angles can be off by more than usual.
+If no outline is found at first, the service tries again assuming the photo was
+taken sideways or upside down, and then without requiring the spine to lie inside
+the outline.
+
+How the service decides an upload is a photo (with `photo=auto`, the default): it measures the colour in the
 decoded image (on every fourth pixel in each direction, the mean absolute
 difference between each colour channel and the mean of the three channels). Above
 1.0 grey level (on a 0-255 scale) the upload is treated as a photo; at or below
 it (any grey image, including a grey image saved as RGB, and a grey DICOM) it takes
 exactly the ordinary path. Clients must therefore send the original colour photo
 from the phone; a photo converted to grey before upload is measured as if it were
-a film, without the film finder or the photo model.
+a film, without the film finder or the photo model (unless sent with
+`photo=always`).
+
+`photo=always` sends every image through this path, grey films included. It can
+help on small or heavily compressed images (for example web-quality copies of a
+film), while the standard path is more accurate on high-resolution films, so it
+is not the default. A grey film usually has no visible film edge, so with the
+default photo review thresholds such a result is always flagged ("the edges of
+the film were not found"). `photo=never` measures every image as a film.
 
 Photos are judged by review-flag thresholds tuned for photos
 (`spinecobb/photo_gate.json`); a photo whose film edges were not found is always
@@ -304,7 +348,8 @@ Environment variables read by the service:
 | `SPINECOBB_CENTERLINE` | `1` | `0` disables method 2: no crop, no cross-check, `second_opinion: null`. |
 | `SPINECOBB_CROP` | `1` | `0` runs method 1 on the whole image; method 2 still cross-checks. |
 | `SPINECOBB_STRAIGHTEN` | `0` | **Experimental, off by default.** `1`: for severe curves (method 2 sees a curve of at least 50 degrees), method 1 also runs on the image resampled along the centreline, and that result is reported; the response then has a `straightened` key. |
-| `SPINECOBB_RECTIFY` | `1` | Phone-photo handling (see [Phone photos](#phone-photos)). `0` treats every upload as a film: no film finder, no photo model, no `rectified` key. Grey images are not affected either way. |
+| `SPINECOBB_RECTIFY` | `1` | Phone-photo handling (see [Phone photos](#phone-photos)). `0` treats every upload as a film unless a request asks for `photo=always`, and removes the `rectified` key (`rectification` stays). Grey images are not affected either way. |
+| `SPINECOBB_PHOTO_MODE` | `auto` | Default of the `photo` query parameter: `auto`, `always` or `never`. With `SPINECOBB_RECTIFY=0` and this unset, the default is `never`. An invalid value is logged at start-up and ignored. |
 | `SPINECOBB_PHOTO_GATE` | `1` | Review-flag thresholds for photos. `1`: thresholds tuned for photos (`spinecobb/photo_gate.json`; photos whose film edges were not found are always flagged). On simulated photos about 87% of the unflagged results were within 10 degrees (target 95%), so an unflagged photo result still needs a look. `0`: the standard thresholds, which did worse on the same photos (about 79%). Films always use the standard thresholds. |
 | `SPINECOBB_UI` | `1` | `0` removes the web page (`/` and `/static/`); the API is unchanged. |
 | `SPINECOBB_LOG_LEVEL` | `INFO` | Python log level. |
@@ -376,8 +421,8 @@ needs no build step. Set `SPINECOBB_UI=0` to turn it off in production.
 
 ## Licence and third-party notices
 
-No licence has been chosen for the code in this repository yet; until one is
-added, no rights are granted beyond what the law allows. Parts of the code and the
-two corner models are derived from an MIT-licensed project; its notice, and the
-licences of the run-time dependencies, are in
+The code and the bundled model files in this repository are released under the
+MIT licence (see [LICENSE](LICENSE)). Third-party components keep their own
+licences: parts of the code and the two corner models are derived from another
+MIT-licensed project, and the run-time dependencies have their own licences; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
