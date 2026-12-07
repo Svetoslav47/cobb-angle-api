@@ -1,0 +1,25 @@
+{
+ "note": "Review-flag thresholds for rectified phone photos, used by default (SPINECOBB_PHOTO_GATE=0 selects the standard thresholds). On held-out simulated photos about 87% of unflagged results were within 10 degrees (target 95%).",
+ "flag_without_outline": true,
+ "config": {
+  "expected_vertebrae": 17,
+  "max_spacing_ratio": 3.0,
+  "max_width_ratio": 1.5,
+  "max_height_ratio": 2.6,
+  "min_gap_norm": -1.0,
+  "max_gap_norm": 1.8,
+  "outside_margin_frac": 0.01,
+  "min_vertebra_score": 0.0,
+  "min_mean_score": 0.0,
+  "max_angle_range_deg": 20.0,
+  "max_angle_std_deg": 8.0,
+  "max_landmark_spread_mean": 0.3,
+  "max_landmark_spread_max": 1.0,
+  "min_presence_agreement": 0.5,
+  "min_pass_fraction": 0.5,
+  "min_raw_score": 0.3,
+  "max_trusted_angle_deg": 60.0,
+  "max_method_disagreement_deg": 10.0,
+  "flagged_score_cap": 0.49
+ }
+}

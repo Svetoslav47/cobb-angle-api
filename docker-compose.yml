@@ -4,6 +4,7 @@ services:
       context: .
       args:
         MODEL_PATH: weights/landmark.onnx
+        PHOTO_MODEL_PATH: weights/landmark_photo.onnx
         CENTERLINE_MODEL_PATH: weights/centerline.onnx
     image: cobb-angle-api:latest
     # The target server is x86-64; remove this line to build natively on another architecture.
@@ -20,6 +21,10 @@ services:
       SPINECOBB_THREADS: "2"
       OMP_NUM_THREADS: "2"
       SPINECOBB_MAX_CONCURRENCY: "1"
+      # Colour photos of a film: find, straighten and even out the film first ("0" = off).
+      SPINECOBB_RECTIFY: "1"
+      # Review-flag thresholds tuned for photos ("0" = the standard thresholds; see README).
+      SPINECOBB_PHOTO_GATE: "1"
       # Set to "0" to remove the optional web page at /.
       SPINECOBB_UI: "1"
     security_opt:

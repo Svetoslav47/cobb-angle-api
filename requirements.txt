@@ -1,4 +1,4 @@
-# Run-time dependencies (CPU only). No torch: both models run through ONNX Runtime.
+# Run-time dependencies (CPU only). No torch: all three models run through ONNX Runtime.
 # Tested with Python 3.9 (local) and 3.11 (Docker image).
 onnxruntime==1.19.2
 numpy==2.0.2

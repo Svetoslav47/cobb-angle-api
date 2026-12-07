@@ -200,7 +200,15 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     the second method (and the crop); SPINECOBB_CROP=0 disables only the crop.
     SPINECOBB_STRAIGHTEN=1/0 switches straighten-then-detect for severe curves
     on/off (default: spinecobb.pipeline.DEFAULT_STRAIGHTEN); when it was used,
-    the JSON carries a "straightened" note.
+    the JSON carries a "straightened" note. SPINECOBB_RECTIFY=1/0 switches the
+    phone-photo film finder / rectifier on/off (default:
+    spinecobb.pipeline.DEFAULT_RECTIFY); when it was applied, the JSON carries
+    a "rectified" note and the display/overlay show the rectified film.
+    Rectified photos use $SPINECOBB_PHOTO_WEIGHTS (default
+    spinecobb.pipeline.DEFAULT_PHOTO_LANDMARK_WEIGHTS; the ordinary landmark
+    model when it is missing or cannot be loaded) and the photo review-flag
+    thresholds in spinecobb/photo_gate.json; SPINECOBB_PHOTO_GATE=0 switches
+    photos to the standard thresholds (default: spinecobb.pipeline.DEFAULT_PHOTO_GATE).
 
     If the centreline model cannot be loaded the service still measures with
     the landmark model alone (no crop, no cross-check); /api/health shows it.
@@ -224,6 +232,14 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
             from spinecobb.pipeline import DEFAULT_STRAIGHTEN
 
             kw["straighten"] = _env_flag("SPINECOBB_STRAIGHTEN", DEFAULT_STRAIGHTEN)
+        if "rectify" in inspect.signature(CobbPipeline).parameters:
+            from spinecobb.pipeline import DEFAULT_RECTIFY
+
+            kw["rectify"] = _env_flag("SPINECOBB_RECTIFY", DEFAULT_RECTIFY)
+        if "photo_gate" in inspect.signature(CobbPipeline).parameters:
+            from spinecobb.pipeline import DEFAULT_PHOTO_GATE
+
+            kw["photo_gate"] = _env_flag("SPINECOBB_PHOTO_GATE", DEFAULT_PHOTO_GATE)
     except (TypeError, ValueError, ImportError):
         kw = {}
     pl = CobbPipeline(detector=detector, tta=True, use_centerline=use_cl, crop=_env_flag("SPINECOBB_CROP", True),
@@ -231,6 +247,8 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     # CobbPipeline loads its models lazily; touch them so a missing/broken model
     # file is reported at startup (health) instead of per request.
     getattr(pl, "detector", None)
+    if getattr(pl, "rectify", False):
+        getattr(pl, "photo_detector", None)   # falls back to the ordinary model (logged) when missing
     pl.centerline_error = None
     if use_cl:
         try:
@@ -258,8 +276,11 @@ def _model_status(pl: Any) -> Dict[str, Any]:
     det = getattr(pl, "_detector", None) if pl is not None else None
     cl = getattr(pl, "_centerline", None) if pl is not None else None
     use_cl = bool(getattr(pl, "use_centerline", False)) if pl is not None else False
+    rect = bool(getattr(pl, "rectify", False)) if pl is not None else False
+    pdet = getattr(pl, "_photo_detector", None) if rect else None
     return {
         "landmark": {"loaded": pl is not None, "weights": wname(det)},
+        "photo_landmark": {"enabled": rect, "loaded": pdet is not None, "weights": wname(pdet)},
         "centerline": {"enabled": use_cl or getattr(pl, "centerline_error", None) is not None,
                        "loaded": bool(use_cl and cl is not None), "weights": wname(cl)},
         "crop": bool(pl is not None and use_cl and cl is not None and getattr(pl, "crop", False)),
@@ -350,7 +371,8 @@ def create_app(
         pl = getattr(request.app.state, "pipeline", None)
         st = _model_status(pl)
         return {"status": "ok", "model_loaded": pl is not None,
-                "models": {"landmark": st["landmark"], "centerline": st["centerline"]},
+                "models": {"landmark": st["landmark"], "photo_landmark": st["photo_landmark"],
+                           "centerline": st["centerline"]},
                 "crop_enabled": st["crop"]}
 
     @app.post("/api/measure")
@@ -401,6 +423,10 @@ def create_app(
             else:
                 result = pl.measure(image)
             payload = _jsonable(pl.to_json(result))
+            # a rectified phone photo: every coordinate refers to the rectified film
+            rimg = getattr(result, "display_image", None)
+            if isinstance(rimg, np.ndarray):
+                image = rimg
 
             # Clean display image for the page's own canvas drawing.
             disp, scale = _resize_for_transfer(image, OVERLAY_MAX_SIDE)

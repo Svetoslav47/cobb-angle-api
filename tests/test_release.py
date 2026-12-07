@@ -13,9 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_imports_without_torch_or_training_code():
-    code = ("import sys, api.app, spinecobb.pipeline, spinecobb.overlay, spinecobb.model, spinecobb.centerline;"
+    code = ("import sys, api.app, spinecobb.pipeline, spinecobb.overlay, spinecobb.model, spinecobb.centerline,"
+            " spinecobb.rectify;"
             "bad=[m for m in sys.modules if m.split('.')[0] in ('torch','torchvision') or "
-            "m.startswith(('spinecobb.training','spinecobb.datasets','spinecobb.evaluation'))];"
+            "m.startswith(('spinecobb.training','spinecobb.datasets','spinecobb.evaluation',"
+            "'spinecobb.photo_sim','spinecobb.degrade','spinecobb.augment_curve'))];"
             "print(bad); sys.exit(1 if bad else 0)")
     r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
                        env={"SPINECOBB_LOG_LEVEL": "WARNING", "PATH": ""})

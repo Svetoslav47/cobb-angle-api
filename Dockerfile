@@ -6,10 +6,12 @@
 # (do not benchmark that image on the Mac; emulated inference is very slow).
 FROM python:3.11-slim
 
-# Paths of the two ONNX models inside the build context. The crop framing
+# Paths of the three ONNX models inside the build context. The crop framing
 # calibrated for the centreline model ships inside the package
 # (spinecobb/crop_framing.json) and matches weights/centerline.onnx.
+# The photo corner model is used only for colour photos of a film.
 ARG MODEL_PATH=weights/landmark.onnx
+ARG PHOTO_MODEL_PATH=weights/landmark_photo.onnx
 ARG CENTERLINE_MODEL_PATH=weights/centerline.onnx
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -17,12 +19,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     SPINECOBB_WEIGHTS=/app/weights/landmark.onnx \
+    SPINECOBB_PHOTO_WEIGHTS=/app/weights/landmark_photo.onnx \
     SPINECOBB_CENTERLINE_WEIGHTS=/app/weights/centerline.onnx \
     OMP_NUM_THREADS=2 \
     OPENBLAS_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     SPINECOBB_THREADS=2 \
     SPINECOBB_MAX_CONCURRENCY=1 \
+    SPINECOBB_RECTIFY=1 \
+    SPINECOBB_PHOTO_GATE=1 \
     SPINECOBB_LOG_LEVEL=INFO
 
 # libgomp1: OpenMP runtime used by onnxruntime / opencv wheels on slim images.
@@ -39,6 +44,7 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 COPY spinecobb/ ./spinecobb/
 COPY api/ ./api/
 COPY ${MODEL_PATH} /app/weights/landmark.onnx
+COPY ${PHOTO_MODEL_PATH} /app/weights/landmark_photo.onnx
 COPY ${CENTERLINE_MODEL_PATH} /app/weights/centerline.onnx
 
 # Byte-compile now so a read-only root filesystem works without __pycache__ writes.
@@ -51,5 +57,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD ["python", "-c", "import json,sys,urllib.request as u; r=json.load(u.urlopen('http://127.0.0.1:8000/api/health', timeout=4)); sys.exit(0 if r.get('model_loaded') else 1)"]
 
-# One worker: both models are loaded once and requests are serialised inside the app.
+# One worker: the models are loaded once and requests are serialised inside the app.
 CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--no-server-header"]

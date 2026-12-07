@@ -93,6 +93,7 @@ class LandmarkDetector:
             raise ValueError(f"level_select must be one of {codec.LEVEL_SELECT_MODES}, got {level_select!r}")
         self.level_select = level_select
         self.backend = backend
+        self.num_threads = num_threads
         self.auto_crop = auto_crop
         self.device = device
         self.weights_path = resolve_weights(weights, backend)

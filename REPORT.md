@@ -38,6 +38,26 @@ Error is the difference between the service's angle and the label of the same cu
 
 On the standard films, 95% of upper-curve readings were within 9° of the label and 95% of lower-curve readings within 11°. The worst single miss was 22°.
 
+Counted per curve instead of per film (upper and lower separately), 93.8% of the labelled curves on the 118 standard films are within 10°.
+
+### Phone photos of a film
+
+A colour photo of a film (on a lightbox, against a window, or on a monitor) takes a separate path: the film is located in the photo, tilt and rotation are removed, the lighting is evened out, and a corner model trained with photo effects does the measuring. Grey X-ray images are not affected.
+
+Measured on 216 simulated photos that played no part in tuning. We have not yet measured a real phone photo.
+
+| | Before this update | Now |
+|---|---|---|
+| Labelled curves within 10° | 47.6% | 74.5% |
+| Both angles within 10° | 31.9% | 63.0% |
+| Labelled curves within 10°, easy / medium / hard photos | 66% / 48% / 30% | 88% / 74% / 64% |
+
+- **Photos are clearly less accurate than clean films.** Well-framed photos with little tilt and glare do much better than the rest.
+- **Review flag on photos:** 76% of photo results are flagged. Of the unflagged ones, 87% were within 10°, so an unflagged photo result still needs a look.
+- **Send the original colour photo.** A photo converted to grey before upload is treated as a clean X-ray and skips this path.
+- **For a good photo:** fill the frame with the film, hold the phone parallel to it, and avoid reflections.
+- A photo takes about 6 seconds on 2 CPU threads.
+
 ### Where it is weaker
 
 - **Severe curves are read too low.** On the 16 standard films with a curve of 60° or more, readings were 4° low on average. In the stress test, upper curves of 60° or more (113 cases) were read 16° low on average.
@@ -81,5 +101,5 @@ Setting `SPINECOBB_STRAIGHTEN=1` turns on a step that straightens the image alon
 
 - **Prototype, not a certified product.** Clinical use in the EU requires certification as a medical device.
 - **Retraining before commercial or clinical use.** The current models should be retrained and validated on films the operator has the rights to. That is also the main route to better results on severe curves and poor-quality images.
-- **Not yet verified:** the container build and the timing on an x86 server.
+- **Not yet verified:** the container build and the timing on an x86 server, memory use with the third model loaded, and any real phone photo.
 - **What would help most:** a few hundred of your own films, including the difficult ones, each with a specialist's reading.

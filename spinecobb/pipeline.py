@@ -1,6 +1,6 @@
 """Measurement pipeline: centreline + crop + detector + TTA + Cobb + cross-check + confidence.
 
-    pipe = CobbPipeline()                 # lazily builds both models
+    pipe = CobbPipeline()                 # lazily builds the models
     result = pipe.measure(image)          # cv2-style uint8 (H,W) or (H,W,3)
     payload = pipe.to_json(result)        # JSON-safe dict for the API
 
@@ -49,12 +49,51 @@ def default_landmark_weights() -> "str | None":
     if env:
         return env
     return str(DEFAULT_LANDMARK_WEIGHTS) if DEFAULT_LANDMARK_WEIGHTS.is_file() else None
+# Landmark weights for rectified phone photos ($SPINECOBB_PHOTO_WEIGHTS wins;
+# "none" disables). Used only when the rectifier was applied.
+DEFAULT_PHOTO_LANDMARK_WEIGHTS = Path(__file__).resolve().parents[1] / "weights" / "landmark_photo.onnx"
+
+
+def default_photo_landmark_weights() -> "str | None":
+    env = os.environ.get("SPINECOBB_PHOTO_WEIGHTS")
+    if env:
+        return None if env.strip().lower() in ("none", "0", "off") else env
+    return str(DEFAULT_PHOTO_LANDMARK_WEIGHTS) if DEFAULT_PHOTO_LANDMARK_WEIGHTS.is_file() else None
+
+
 # Straighten-then-detect (spinecobb.straighten) for severe curves: the
 # pipeline default; the API can override it with $SPINECOBB_STRAIGHTEN.
 DEFAULT_STRAIGHTEN = False
 # Second straightening pass along the vertebrae found on the first strip
 # (one extra un-augmented detector pass); only used when straightening runs.
 DEFAULT_STRAIGHTEN_REFINE = False
+# Phone-photo film finder / rectifier (spinecobb.rectify) before everything
+# else; the API can override it with $SPINECOBB_RECTIFY.
+DEFAULT_RECTIFY = True
+# Looser review-flag thresholds for rectified phone photos, fitted on the
+# development half of a phone-photo test set (tuning tooling, not part of this
+# release). On by default: on the held-out half 86.8% of the photos they left
+# unflagged were right (7 silent failures) against 78.6% (9) with the ordinary
+# ``config``; neither meets the 95% target. ``photo_gate=False`` (the API:
+# $SPINECOBB_PHOTO_GATE=0) judges photos with the ordinary ``config``.
+DEFAULT_PHOTO_GATE = True
+PHOTO_GATE_PATH = Path(__file__).resolve().parent / "photo_gate.json"
+
+
+def load_photo_config(path: Any = None) -> Optional[ConfidenceConfig]:
+    import dataclasses
+    import json
+    p = Path(path) if path else PHOTO_GATE_PATH
+    if not p.is_file():
+        return None
+    with open(p) as f:
+        d = json.load(f).get("config", {})
+    names = {fl.name for fl in dataclasses.fields(ConfidenceConfig)}
+    kw = {k: (float("inf") if v in ("inf", None) else v) for k, v in d.items() if k in names}
+    cfg = ConfidenceConfig(**kw)
+    with open(p) as f:
+        cfg.flag_without_outline = bool(json.load(f).get("flag_without_outline", False))  # type: ignore[attr-defined]
+    return cfg
 MAX_CENTERLINE_POINTS = 60
 SHRINK_SCALE = 0.9
 GAMMA_DARK = 1.5
@@ -81,6 +120,11 @@ class MeasureResult:
     # Straighten-then-detect (experimental option, see spinecobb.straighten):
     # what was decided and the angles of the path that was NOT reported.
     straighten: Dict[str, Any] = field(default_factory=dict)
+    # Phone-photo rectifier: what it did ("applied", "H" input->working pixels,
+    # diagnostics) and, when applied, the clean grey image every coordinate in
+    # this result refers to (the API draws the overlay on it).
+    rectify: Dict[str, Any] = field(default_factory=dict)
+    display_image: Optional[np.ndarray] = None
 
 
 # --------------------------------------------------------------------------
@@ -218,7 +262,9 @@ class CobbPipeline:
                  centerline: Any = None, use_centerline: bool = True, crop: bool = True,
                  crop_framing: Any = None, straighten: Optional[bool] = None,
                  straighten_min_deg: float = 50.0, straighten_level_select: str = "topk",
-                 straighten_refine: Optional[bool] = None):
+                 straighten_refine: Optional[bool] = None, rectify: Optional[bool] = None,
+                 photo_config: Any = "default", photo_detector: Any = None,
+                 photo_gate: Optional[bool] = None):
         """centerline: injected method-2 estimator (built lazily when None).
         use_centerline: False disables method 2 entirely (and therefore the crop).
         crop: False runs method 1 on the whole image (method 2 still cross-checks).
@@ -242,6 +288,23 @@ class CobbPipeline:
         self.straighten_min_deg = float(straighten_min_deg)
         self.straighten_level_select = str(straighten_level_select)
         self.straighten_refine = DEFAULT_STRAIGHTEN_REFINE if straighten_refine is None else bool(straighten_refine)
+        # rectify: None = DEFAULT_RECTIFY. Phone photos of a film: find the film,
+        # undo perspective / rotation, grey + flatten lighting (spinecobb.rectify);
+        # a plain film without colour or an inner film outline is left as it is.
+        self.rectify = DEFAULT_RECTIFY if rectify is None else bool(rectify)
+        # gate thresholds for rectified photos. photo_gate: None = DEFAULT_PHOTO_GATE;
+        # with it off, photo_config="default" means the ordinary config. With it
+        # on, "default" = packaged photo_gate.json (if present). An explicit
+        # ConfidenceConfig (or None = the ordinary config) is used as given.
+        self.photo_gate = DEFAULT_PHOTO_GATE if photo_gate is None else bool(photo_gate)
+        if isinstance(photo_config, str) and photo_config == "default":
+            self.photo_config = load_photo_config() if self.photo_gate else None
+        else:
+            self.photo_config = photo_config
+        # landmark model used on rectified photos (None: built lazily from
+        # default_photo_landmark_weights(); falls back to the ordinary detector)
+        self._photo_detector = photo_detector
+        self._photo_detector_tried = photo_detector is not None
 
     @property
     def detector(self) -> Any:
@@ -249,6 +312,33 @@ class CobbPipeline:
             from spinecobb.model import LandmarkDetector  # lazy: heavy, and may be absent in tests
             self._detector = LandmarkDetector(weights=default_landmark_weights())
         return self._detector
+
+    @property
+    def photo_detector(self) -> Any:
+        """Landmark model for rectified phone photos; the ordinary detector when
+        no photo weights are configured or available."""
+        if not self._photo_detector_tried:
+            self._photo_detector_tried = True
+            w = default_photo_landmark_weights()
+            if w:
+                from spinecobb.model import LandmarkDetector
+                kw = {}
+                nt = getattr(self._detector, "num_threads", None)
+                if nt:
+                    kw["num_threads"] = nt
+                try:
+                    try:
+                        self._photo_detector = LandmarkDetector(weights=w, **kw)
+                    except TypeError:
+                        self._photo_detector = LandmarkDetector(weights=w)
+                except Exception:
+                    # a missing or broken photo model must not stop photos from
+                    # being measured: fall back to the ordinary detector
+                    import logging
+                    logging.getLogger(__name__).exception(
+                        "photo landmark model could not be loaded; photos use the ordinary landmark model")
+                    self._photo_detector = None
+        return self._photo_detector if self._photo_detector is not None else self.detector
 
     @property
     def centerline(self) -> Any:
@@ -278,12 +368,12 @@ class CobbPipeline:
     def pass_specs(self) -> List[Tuple[str, Callable[[np.ndarray], Tuple[np.ndarray, PointMap]]]]:
         return list(TTA_PASSES) if self.tta else [TTA_PASSES[0]]
 
-    def run_passes(self, image: np.ndarray) -> Tuple[List[str], List[LandmarkResult], float]:
+    def run_passes(self, image: np.ndarray, det: Any = None) -> Tuple[List[str], List[LandmarkResult], float]:
         """Run every augmentation through the detector; landmarks in original pixels.
 
         Returns (pass names, results, total inference ms).
         """
-        det = self.detector
+        det = self.detector if det is None else det
         names: List[str] = []
         results: List[LandmarkResult] = []
         infer_ms = 0.0
@@ -299,15 +389,15 @@ class CobbPipeline:
         return names, results, infer_ms
 
     def _detect_fused(self, work: np.ndarray, to_orig: Callable[[np.ndarray], np.ndarray], h: int,
-                      level_select: Optional[str] = None):
+                      level_select: Optional[str] = None, det: Any = None):
         """Method 1 with TTA on ``work``; landmarks mapped to original pixels by
         ``to_orig``. Returns (names, passes, infer_ms, fused, used, cobb, pass_cobbs)."""
-        det = self.detector
+        det = self.detector if det is None else det
         old = getattr(det, "level_select", None)
         if level_select is not None and old is not None:
             det.level_select = level_select
         try:
-            names, passes, infer_ms = self.run_passes(work)
+            names, passes, infer_ms = self.run_passes(work, det)
         finally:
             if level_select is not None and old is not None:
                 det.level_select = old
@@ -370,6 +460,16 @@ class CobbPipeline:
         t_start = time.perf_counter()
         if image.dtype != np.uint8:   # contract is uint8; be lenient with 16-bit / float input
             image = cv2.normalize(image.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        rect: Dict[str, Any] = {}
+        rect_ms = 0.0
+        if self.rectify:
+            from .rectify import rectify_photo
+            t0 = time.perf_counter()
+            rr = rectify_photo(image, orient=self.centerline)
+            rect_ms = (time.perf_counter() - t0) * 1000.0
+            rect = {"enabled": True, "applied": bool(rr.applied), "H": np.asarray(rr.H).tolist(), **rr.info}
+            if rr.applied:
+                image = rr.image
         h, w = int(image.shape[0]), int(image.shape[1])
 
         # 1. method 2 on the whole image
@@ -403,25 +503,36 @@ class CobbPipeline:
             second = ccl
         else:
             to_orig = (lambda lm: to_original(lm, box)) if box is not None else _identity_map
-            names, passes, infer_ms, fused, used, cobb, pass_cobbs = self._detect_fused(work, to_orig, h)
+            det1 = self.photo_detector if rect.get("applied") else None
+            names, passes, infer_ms, fused, used, cobb, pass_cobbs = self._detect_fused(work, to_orig, h, det=det1)
         infer_total_ms = (time.perf_counter() - t0) * 1000.0
 
         # 4. confidence (with the cross-check when method 2 ran)
         t0 = time.perf_counter()
-        conf = assess(fused, passes, cobb, pass_cobbs, (h, w), self.config,
+        cfg = self.photo_config if (rect.get("applied") and self.photo_config is not None) else self.config
+        conf = assess(fused, passes, cobb, pass_cobbs, (h, w), cfg,
                       second=second, level_meta=fused.meta)
         if st.get("applied"):
             conf.details["straightened"] = 1.0
+        if rect.get("applied"):
+            outline = bool(rect.get("quad_found")) and not rect.get("quad_rejected")
+            conf.details["photo_outline_found"] = 1.0 if outline else 0.0
+            if not outline and getattr(cfg, "flag_without_outline", False) and not conf.flagged:
+                conf.flagged = True
+                conf.score = min(conf.score, cfg.flagged_score_cap)
+            if not outline and getattr(cfg, "flag_without_outline", False):
+                conf.reasons.append("photo: the edges of the film were not found, so perspective could not be corrected")
         xc = crosscheck_details(cobb, second) if est is not None else {}
         conf_ms = (time.perf_counter() - t0) * 1000.0
         geom_ms = max(0.0, infer_total_ms - infer_ms)
         total = (time.perf_counter() - t_start) * 1000.0
         timings = {"total": total, "inference": infer_ms + cl_ms, "landmark_inference": infer_ms,
-                   "centerline": cl_ms, "geometry": geom_ms, "confidence": conf_ms}
+                   "centerline": cl_ms, "geometry": geom_ms, "confidence": conf_ms, "rectify": rect_ms}
         return MeasureResult(cobb=cobb, confidence=conf, landmarks=fused, image_shape=(h, w),
                              timings_ms=timings, passes=passes, pass_names=names,
                              centerline=second if st.get("applied") else cl, crop=decision, crop_box=box,
-                             crosscheck=xc, straighten=st)
+                             crosscheck=xc, straighten=st, rectify=rect,
+                             display_image=image if rect.get("applied") else None)
 
     # ------------------------------------------------------------------ JSON
     def _curve_json(self, c: Optional[Curve], names: List[str]) -> Optional[Dict[str, Any]]:
@@ -473,6 +584,14 @@ class CobbPipeline:
         }
         if self.straighten:   # key present only when the experimental option is on
             out["straightened"] = self._straighten_json(result)
+        if self.rectify:      # key present only when the rectifier option is on
+            rc = getattr(result, "rectify", None) or {}
+            out["rectified"] = None if not rc.get("applied") else {
+                "applied": True,
+                "note": "Photo of a film: the film was located, straightened and converted to grey; "
+                        "all coordinates refer to the rectified image.",
+                "film_outline_found": bool(rc.get("quad_found")) and not rc.get("quad_rejected"),
+                "quarter_turns": int(rc.get("quarter_turns", 0))}
         return out
 
     def _straighten_json(self, result: MeasureResult) -> Optional[Dict[str, Any]]:
