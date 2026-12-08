@@ -611,7 +611,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = CobbMath
         '<div class="row"><button class="btn small" data-act="add" data-key="' + key + '">Add curve manually</button></div>';
     } else {
       var ends = (c.upperEnd || "?") + " to " + (c.lowerEnd || "?");
-      html += '<div class="angle">' + fmtAngle(c.angle) + "°</div>" + secondHtml(key) +
+      html += '<div class="angle">' + fmtAngle(c.angle) + "°</div>" + secondHtml(key) + modelsHtml(key) +
         '<div class="meta"><span class="k">End vertebrae</span> ' + esc(ends) + "</div>" +
         '<div class="meta"><span class="k">Convex side</span> ' + esc(c.convex || "?") +
         (c.apex ? ' <span class="k">· apex</span> ' + esc(c.apex) : "") + "</div>";
@@ -634,6 +634,16 @@ if (typeof module !== "undefined" && module.exports) { module.exports = CobbMath
     var v = so[key + "_angle_deg"];
     var txt = (typeof v === "number") ? fmtAngle(v) + "°" : "not detected";
     return '<div class="second" title="Independent measurement from the spine centreline; for comparison only">Second method: ' + txt + "</div>";
+  }
+
+  // Committee of corner models: the range of their readings when they disagree
+  // (level "low"), and a mark when the large-curve rule reported the highest one.
+  function modelsHtml(key) {
+    var cf = S.p.confidence || {}, ma = (cf.member_angles_deg || {})[key], sr = (cf.severe_rule || {})[key];
+    if (!ma || !ma.length || (cf.level !== "low" && !sr)) return "";
+    var txt = "Models read " + fmtAngle(Math.min.apply(null, ma)) + "–" + fmtAngle(Math.max.apply(null, ma)) + "°";
+    if (sr) txt += " · highest reading reported (large curve suspected)";
+    return '<div class="second" title="Readings of the three corner models">' + esc(txt) + "</div>";
   }
 
   function curveDiffs() {

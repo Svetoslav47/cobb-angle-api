@@ -32,6 +32,12 @@ services:
       # Three corner models vote on each angle ("0" = one model: about a third of
       # the time per image and less memory; no confidence level).
       SPINECOBB_COMMITTEE: "1"
+      # Large curves: report the highest of the three readings when they disagree
+      # and the spine line shows a large curve ("0" = off; see README).
+      SPINECOBB_SEVERE_RULE: "1"
+      # Reported angle: unset = films "committee" (middle of three), photos
+      # "primary" (the photo model). Set "primary" or "committee" for both paths.
+      # SPINECOBB_ANGLE_SOURCE: "committee"
       # Set to "0" to remove the optional web page at /.
       SPINECOBB_UI: "1"
     security_opt:

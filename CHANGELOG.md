@@ -2,6 +2,52 @@
 
 All versions are research prototypes; none is cleared for clinical use.
 
+## v3.1 (2026-12-08)
+
+What changed:
+
+- **Photo path reports the photo model's own angle again.** On a user's own
+  real images sent through the photo path (phone photos, clean web images,
+  small low-quality images), the photo model alone was within 10 degrees more
+  often than the middle of the three models. Films keep the middle of three.
+  The three models still all run: the confidence level, `model_spread_deg`,
+  `member_angles_deg` and `members` are unchanged.
+- **Choice of reported angle.** New query parameter `angle_source=primary|committee`
+  and setting `SPINECOBB_ANGLE_SOURCE` (both paths). Defaults per path are in
+  `spinecobb/committee.json` and shown under `models.angle_source` in
+  `/api/health`. Any other value of the query parameter is a 422.
+- **Large curves.** When the three models disagree by more than 5 degrees on a
+  curve and the spine-centreline measurement shows a curve of at least 45 degrees
+  there (50 on the photo path), the highest reading is reported, because most
+  models read large curves too low. A line in `confidence.reasons` says so.
+  `SPINECOBB_SEVERE_RULE=0` turns it off.
+- **The response says where each reported curve comes from.**
+  `upper_curve.source` / `lower_curve.source` (`member`, and `selection`:
+  `primary`, `median` or `highest`), `confidence.reported_member`,
+  `confidence.severe_rule`, and a top-level `reported_curves` object stating
+  that `upper_curve` / `lower_curve` are authoritative while `all_curves`,
+  `vertebrae` and the overlay come from the primary model.
+- The web page shows the range of the three readings for a curve when they
+  disagree (for example "Models read 41.0–58.5°") and marks a curve reported
+  by the large-curve rule.
+- The container was built and run (arm64): health, a film measured with each
+  angle source and with `photo=always`, and a 422 for a bad `angle_source`; time
+  and memory are as in v3.0 (see the README).
+
+What to re-test:
+
+- Photo-path results (phone photos and `photo=always`): the reported angle is now
+  the photo model's (`member_angles_deg[...][0]`), unless the large-curve rule
+  fired.
+- Large curves on both paths: compare readings marked `selection: "highest"`
+  against your labels, in both directions; the rule fixes many under-reads but
+  can over-read.
+- Clients that read `all_curves` as the reported result: use `upper_curve` /
+  `lower_curve` (see `reported_curves`).
+- One run can score every setting: `member_angles_deg[...][0]` is the primary
+  model, the median of the three is the committee, and `confidence.severe_rule`
+  marks where the rule replaced either.
+
 ## v3.0 (2026-12-08)
 
 - Three differently trained vertebra-corner models measure every image (a

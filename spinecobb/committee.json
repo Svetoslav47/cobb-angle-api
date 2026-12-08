@@ -1,0 +1,11 @@
+{
+ "angle_source": {"standard": "committee", "photo": "primary"},
+ "angle_source_note": "Which model's curve is reported when the large-curve rule does not fire: committee = the member with the median angle, primary = the path's default model (exactly as with SPINECOBB_COMMITTEE=0). Photos report the primary (photo) model, which read real phone photos and small web images better than the median in a user's own test. The confidence level, spreads and member angles always come from all members. SPINECOBB_ANGLE_SOURCE=primary|committee overrides both paths; the angle_source query parameter overrides that per request.",
+ "severe_rule": {
+  "note": "Large-curve rule: per curve, when the members' angles spread by more than min_spread_deg AND the spine-centreline second opinion for that curve is at least min_centreline_deg, the highest member's whole curve is reported instead. Thresholds fitted on development data only. SPINECOBB_SEVERE_RULE=0 turns it off.",
+  "enabled": true,
+  "min_spread_deg": 5.0,
+  "min_centreline_deg": 45.0,
+  "photo": {"enabled": true, "min_spread_deg": 5.0, "min_centreline_deg": 50.0}
+ }
+}

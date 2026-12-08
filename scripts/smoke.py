@@ -54,8 +54,11 @@ def main() -> int:
           f"({payload['model']['tta_passes']} passes)")
     print(f"upper={up and up['angle_deg']} lower={lo and lo['angle_deg']} "
           f"flagged={payload['confidence']['flagged']} (a synthetic image is expected to be flagged)")
-    required = {"upper_curve", "lower_curve", "confidence", "vertebrae", "image", "second_opinion"}
+    required = {"upper_curve", "lower_curve", "confidence", "vertebrae", "image", "second_opinion", "reported_curves"}
     print(f"confidence level={payload['confidence']['level']} members={payload['confidence']['members']}")
+    print(f"angle source:     films {pl.angle_source['standard']}, photos {pl.angle_source['photo']}; "
+          f"large-curve rule {'on' if pl.severe_rule else 'off'}; this image: "
+          f"{payload['reported_curves']['angle_source']}, rule fired {payload['confidence']['severe_rule']}")
     if payload["confidence"]["members"] is None:
         print("FAIL: the committee did not run")
         return 1
@@ -85,6 +88,10 @@ def main() -> int:
           f"rectified={photo.get('rectified')}")
     if not (photo.get("rectified") or {}).get("applied"):
         print("FAIL: the synthetic photo was not rectified")
+        return 1
+    print(f"photo angle source: {photo['reported_curves']['angle_source']}")
+    if photo["reported_curves"]["angle_source"] != pl.angle_source["photo"]:
+        print("FAIL: the photo did not use the photo path's angle source")
         return 1
     print("OK")
     return 0

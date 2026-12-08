@@ -216,6 +216,10 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     path instead of the committee (default on: spinecobb.pipeline.DEFAULT_COMMITTEE);
     SPINECOBB_COMMITTEE_WEIGHTS / SPINECOBB_COMMITTEE_PHOTO_WEIGHTS override the
     extra member files (comma-separated). A missing member is logged and skipped.
+    SPINECOBB_ANGLE_SOURCE=primary|committee sets the source of the reported
+    angle on both paths (default per path in spinecobb/committee.json: films
+    committee, photos primary); the ``angle_source`` query parameter overrides
+    it per request. SPINECOBB_SEVERE_RULE=0 turns off the large-curve rule.
 
     If the centreline model cannot be loaded the service still measures with
     the landmark model alone (no crop, no cross-check); /api/health shows it.
@@ -257,6 +261,17 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
             from spinecobb.pipeline import DEFAULT_COMMITTEE
 
             kw["committee"] = _env_flag("SPINECOBB_COMMITTEE", DEFAULT_COMMITTEE)
+        if "severe_rule" in inspect.signature(CobbPipeline).parameters:
+            from spinecobb.pipeline import DEFAULT_SEVERE_RULE
+
+            kw["severe_rule"] = _env_flag("SPINECOBB_SEVERE_RULE", DEFAULT_SEVERE_RULE)
+        asrc = os.environ.get("SPINECOBB_ANGLE_SOURCE", "").strip().lower()
+        if asrc and "angle_source" in inspect.signature(CobbPipeline).parameters:
+            if asrc in ANGLE_SOURCES:
+                kw["angle_source"] = asrc
+            else:
+                log.error("SPINECOBB_ANGLE_SOURCE=%r is not one of %s; using the defaults",
+                          asrc, ", ".join(ANGLE_SOURCES))
     except (TypeError, ValueError, ImportError):
         kw = {}
     pl = CobbPipeline(detector=detector, tta=True, use_centerline=use_cl, crop=_env_flag("SPINECOBB_CROP", True),
@@ -313,10 +328,13 @@ def _model_status(pl: Any) -> Dict[str, Any]:
         "crop": bool(pl is not None and use_cl and cl is not None and getattr(pl, "crop", False)),
         "committee": (pl.committee_status() if pl is not None and hasattr(pl, "committee_status")
                       else {"enabled": False}),
+        "angle_source": (pl.angle_source_status() if pl is not None and hasattr(pl, "angle_source_status")
+                         else {"standard": "primary", "photo": "primary"}),
     }
 
 
 PHOTO_MODES = ("auto", "always", "never")
+ANGLE_SOURCES = ("primary", "committee")
 
 
 def _measure_supports(pipeline: Any, name: str) -> bool:
@@ -411,11 +429,13 @@ def create_app(
         st = _model_status(pl)
         return {"status": "ok", "model_loaded": pl is not None,
                 "models": {"landmark": st["landmark"], "photo_landmark": st["photo_landmark"],
-                           "centerline": st["centerline"], "committee": st["committee"]},
+                           "centerline": st["centerline"], "committee": st["committee"],
+                           "angle_source": st["angle_source"]},
                 "crop_enabled": st["crop"]}
 
     @app.post("/api/measure")
-    async def measure(request: Request, tta: bool = True, photo: Optional[str] = None):
+    async def measure(request: Request, tta: bool = True, photo: Optional[str] = None,
+                      angle_source: Optional[str] = None):
         rid = uuid.uuid4().hex[:12]
         t0 = time.perf_counter()
         st = request.app.state
@@ -435,6 +455,12 @@ def create_app(
             return _error(422, "Invalid value for 'photo': use auto, always or never.", rid)
         mkw: Dict[str, Any] = ({"photo_mode": photo_mode}
                                if photo_mode is not None and _measure_supports(st.pipeline, "photo_mode") else {})
+        asrc = None if angle_source is None else angle_source.strip().lower()
+        if asrc is not None and asrc not in ANGLE_SOURCES:
+            done("bad_angle_source", 422)
+            return _error(422, "Invalid value for 'angle_source': use primary or committee.", rid)
+        if asrc is not None and _measure_supports(st.pipeline, "angle_source"):
+            mkw["angle_source"] = asrc
 
         try:
             body = await _read_body_capped(request, MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD)

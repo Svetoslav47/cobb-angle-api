@@ -10,8 +10,10 @@ the JSON response carries both angles, the end and apex vertebrae, the corners a
 endplate tilts of the 17 vertebrae T1-L5, a confidence level (high, medium, low), a
 "flagged for review" flag, and a second, independent measurement used as a
 cross-check. Three differently trained vertebra-corner models measure every image
-and each reported angle is the median of their three angles (a committee); the
-spread between them gives the confidence level. Inference runs on the CPU through
+(a committee); the spread between them gives the confidence level. For films the
+reported angle is, by default, the median of the three; for phone photos and
+other images on the photo path it is the photo model's own angle (see
+[Which model's angle is reported](#which-models-angle-is-reported)). Inference runs on the CPU through
 ONNX Runtime with five bundled models; PyTorch is not needed:
 
 | File | Role |
@@ -110,8 +112,14 @@ no-referrer` and a same-origin `Content-Security-Policy`.
       "members": ["landmark", "landmark_alt", "landmark_upstream"],
       "photo_members": ["landmark_photo", "landmark_alt", "landmark"],
       "missing": [],
-      "levels_deg": {"high_max": 3.71, "low_above": 8.53}
-    }
+      "levels_deg": {"high_max": 3.71, "low_above": 8.53},
+      "severe_rule": {
+        "enabled": true,
+        "standard": {"enabled": true, "min_spread_deg": 5.0, "min_centreline_deg": 45.0},
+        "photo":    {"enabled": true, "min_spread_deg": 5.0, "min_centreline_deg": 50.0}
+      }
+    },
+    "angle_source": {"standard": "committee", "photo": "primary"}
   },
   "crop_enabled": true
 }
@@ -124,7 +132,8 @@ no-referrer` and a same-origin `Content-Security-Policy`.
 | `models.landmark` | The corner-detection model (method 1, produces the reported angles). `weights` is the file name only. |
 | `models.photo_landmark` | The corner model used for phone photos. `enabled` follows `SPINECOBB_RECTIFY`. If the file is missing or cannot be loaded, the service still starts, photos are measured with the ordinary corner model, and this shows `loaded: false` (the reason goes to the server log). |
 | `models.centerline` | The centreline model (method 2, the cross-check). If it fails to load, the service keeps measuring with method 1 alone and shows `loaded: false` here. |
-| `models.committee` | The corner-model committee. `enabled: false` when `SPINECOBB_COMMITTEE=0`. `members` / `photo_members`: the models that actually loaded for films and for photos, default first. `missing`: member files that were missing or failed to load; the service still starts and measures with the members it has (with only the default model left there is no confidence level). `levels_deg`: the spread thresholds of the confidence level. |
+| `models.committee` | The corner-model committee. `enabled: false` when `SPINECOBB_COMMITTEE=0`. `members` / `photo_members`: the models that actually loaded for films and for photos, default first. `missing`: member files that were missing or failed to load; the service still starts and measures with the members it has (with only the default model left there is no confidence level). `levels_deg`: the spread thresholds of the confidence level. `severe_rule`: whether the [large-curve rule](#large-curves) is on (`SPINECOBB_SEVERE_RULE`) and its thresholds for films (`standard`) and photos (`photo`). |
+| `models.angle_source` | The default source of the reported angle for films (`standard`) and for the photo path (`photo`): `"committee"` (median of the three models) or `"primary"` (the path's default model). Both `"primary"` when the committee is off. A request can override it with `angle_source`. |
 | `crop_enabled` | Whether method 1 runs on a crop around the spine found by method 2. |
 
 ### `POST /api/measure`
@@ -149,11 +158,18 @@ Request:
   levelling and the ordinary review thresholds; see
   [Phone photos](#phone-photos)); `never` measures every image as a film. Any
   other value is a 422.
+- Query parameter `angle_source` (`primary` or `committee`; default
+  `SPINECOBB_ANGLE_SOURCE`, and without it films `committee`, photo path
+  `primary`): which model's angle is reported for this request (see
+  [Which model's angle is reported](#which-models-angle-is-reported)). The
+  confidence level and the member angles are the same either way. Any other
+  value is a 422.
 
 ```sh
 curl -sS -F "file=@xray.jpg" http://127.0.0.1:8000/api/measure
 curl -sS -F "file=@xray.jpg" "http://127.0.0.1:8000/api/measure?tta=false"
 curl -sS -F "file=@photo.jpg" "http://127.0.0.1:8000/api/measure?photo=always"
+curl -sS -F "file=@xray.jpg" "http://127.0.0.1:8000/api/measure?angle_source=primary"
 ```
 
 See `examples/measure.sh`, `examples/client.py` (standard-library Python client),
@@ -175,7 +191,8 @@ shortened):
     "convex_side": "left",
     "region": "thoracic",
     "upper_line": [[205.6, 392.5], [299.9, 409.4]],
-    "lower_line": [[202.9, 842.8], [309.9, 817.7]]
+    "lower_line": [[202.9, 842.8], [309.9, 817.7]],
+    "source": {"member": "landmark_upstream", "selection": "median"}
   },
   "lower_curve": {
     "angle_deg": 20.2,
@@ -185,7 +202,8 @@ shortened):
     "convex_side": "right",
     "region": "lumbar",
     "upper_line": [[181.5, 778.1], [296.7, 757.2]],
-    "lower_line": [[205.3, 1201.8], [334.8, 1224.5]]
+    "lower_line": [[205.3, 1201.8], [334.8, 1224.5]],
+    "source": {"member": "landmark_alt", "selection": "median"}
   },
   "all_curves": [{"angle_deg": 13.2, "...": "same shape as upper_curve"}],
   "confidence": {
@@ -195,7 +213,9 @@ shortened):
     "level": "medium",
     "model_spread_deg": {"upper": 4.6, "lower": 3.0},
     "member_angles_deg": {"upper": [24.9, 20.3, 23.4], "lower": [22.8, 20.2, 19.8]},
-    "members": ["landmark", "landmark_alt", "landmark_upstream"]
+    "members": ["landmark", "landmark_alt", "landmark_upstream"],
+    "reported_member": {"upper": "landmark_upstream", "lower": "landmark_alt"},
+    "severe_rule": {"upper": false, "lower": false}
   },
   "vertebrae": [
     {"name": "T1", "corners": [[220.6, 75.3], [321.5, 71.1], [224.8, 113.9], [322.1, 110.5]], "score": 0.51,
@@ -210,6 +230,13 @@ shortened):
   "coordinate_space": "uploaded",
   "rectification": {"applied": false, "mode": "auto", "H": null, "H_inv": null, "rectified_size": null},
   "rectified": null,
+  "reported_curves": {
+    "authoritative": ["upper_curve", "lower_curve"],
+    "all_curves_from": "landmark",
+    "angle_source": "committee",
+    "from_other_model": {"upper": true, "lower": true},
+    "note": "upper_curve and lower_curve are the reported results. all_curves and vertebrae come from the primary model (landmark, drawn on the overlay); both reported curves come from other models, so they differ from all_curves."
+  },
   "display_jpeg_base64": "/9j/4AAQ...",
   "overlay_png_base64": "iVBORw0K...",
   "overlay_scale": 0.98989898989899,
@@ -234,15 +261,18 @@ points with `rectification.H_inv` (see [Phone photos](#phone-photos)).
 | `*.upper_end_vertebra`, `*.lower_end_vertebra` | End vertebrae; the angle is measured between the superior endplate of the upper one and the inferior endplate of the lower one. |
 | `*.apex_vertebra` | Vertebra furthest from the line joining the end vertebrae. |
 | `*.convex_side` | `"left"` or `"right"` **of the image** (not of the patient). |
-| `*.upper_line`, `*.lower_line` | The two endplate lines the angle is measured between, two points each. With the committee, the curve (its end vertebrae, apex and lines) is the one found by the member whose angle is the median, so the lines can differ slightly from the corners in `vertebrae`. |
-| `all_curves` | Every curve of at least 5 degrees found on the spine, top to bottom, same shape as above. |
+| `*.upper_line`, `*.lower_line` | The two endplate lines the angle is measured between, two points each. The whole curve (angle, end vertebrae, apex and lines) comes from one model, named in `source`; when that is not the primary model, the lines can differ slightly from the corners in `vertebrae`. |
+| `upper_curve.source`, `lower_curve.source` | Where this curve comes from: `member` is the model that measured it (a name from `confidence.members`) and `selection` how it was chosen: `"primary"` (the path's default model), `"median"` (the model with the middle angle of the three) or `"highest"` (the [large-curve rule](#large-curves) chose the highest reading). |
+| `all_curves` | Every curve of at least 5 degrees found on the spine by the **primary** model, top to bottom, same shape as above (without `source`). The reported `upper_curve` / `lower_curve` can come from another model and then differ from the matching entry here; they are the authoritative result (see `reported_curves`). |
 | `confidence.score` | 0-1. Unflagged results are in 0.5-1, flagged ones in 0-0.49. |
 | `confidence.flagged` | `true` = the result needs review before use (see [Reading the result](#reading-the-result)). |
-| `confidence.reasons` | Human-readable reasons for the flag; empty when not flagged. |
+| `confidence.reasons` | Human-readable reasons for the flag; can also note that the large-curve rule reported the highest reading. Usually empty when not flagged. |
 | `confidence.level` | `"high"`, `"medium"` or `"low"`: how well the three corner models agree (see [Confidence level](#confidence-level)). `null` when the committee is off or fewer than two members loaded. |
 | `confidence.model_spread_deg` | `{upper, lower}`: largest minus smallest of the members' angles for each curve, in degrees. The level uses the larger of the two. `null` without a committee. |
-| `confidence.member_angles_deg` | `{upper: [...], lower: [...]}`: each member's angle for that curve, in the order of `members`; `0` means that member found no such curve. The reported `angle_deg` is the median. `null` without a committee. |
-| `confidence.members` | Names of the corner models that measured this image, default model first (`landmark_photo` first for a photo). `null` without a committee. |
+| `confidence.member_angles_deg` | `{upper: [...], lower: [...]}`: each member's angle for that curve, in the order of `members`; `0` means that member found no such curve. The first value is always the primary model's angle. Which value is reported depends on the angle source and the large-curve rule (`*.source`). `null` without a committee. |
+| `confidence.members` | Names of the corner models that measured this image, default (primary) model first (`landmark_photo` first for a photo). `null` without a committee. |
+| `confidence.reported_member` | `{upper, lower}`: the member whose curve is reported (the same as `*.source.member`). `null` without a committee. |
+| `confidence.severe_rule` | `{upper, lower}`: `true` where the large-curve rule replaced the angle source's choice with the highest reading; one line in `confidence.reasons` then says so. `null` without a committee. |
 | `vertebrae` | T1..L5: `corners` in the order top-left, top-right, bottom-left, bottom-right; `score` is the detector's confidence for that vertebra. Always from the default (first) corner model, as are the review checks and the flag. |
 | `vertebrae[].tilt_superior_deg`, `vertebrae[].tilt_inferior_deg` | Signed tilt, in degrees (one decimal), of the vertebra's upper (top-left to top-right corner) and lower (bottom-left to bottom-right corner) endplate against the image horizontal, in the same pixel space as the corners. Range -90 to 90; positive when the image-right end of the endplate is lower in the image. See [Measuring between vertebrae you choose](#measuring-between-vertebrae-you-choose). |
 | `image` | Size of the image the coordinates refer to: the decoded upload, or the straightened film when `coordinate_space` is `"rectified"`. |
@@ -259,6 +289,7 @@ points with `rectification.H_inv` (see [Phone photos](#phone-photos)).
 | `coordinate_space` | `"uploaded"` or `"rectified"`: the pixel space of every coordinate in the response (see above). |
 | `rectification` | Always present. `applied`: whether the image took the photo path. `mode`: the `photo` mode used. `H`: 3x3 matrix (row-major) from uploaded-image pixels to straightened-film pixels, including any quarter or half turn; `H_inv`: its inverse (straightened film to uploaded image). Apply as `[x', y', w'] = H [x, y, 1]`, point = `(x'/w', y'/w')`. `rectified_size`: `{width, height}` of the straightened film. `H`, `H_inv` and `rectified_size` are `null` when `applied` is `false`. |
 | `straightened` | Present only when `SPINECOBB_STRAIGHTEN=1`: `null`, or an object noting that the experimental straightening path produced the result. |
+| `reported_curves` | Which entries are authoritative: `upper_curve` and `lower_curve`. `all_curves_from`: the primary model, which also gives `vertebrae`, the review checks and the overlay. `angle_source`: `"committee"` or `"primary"` for this request. `from_other_model`: `{upper, lower}`, `true` where the reported curve comes from a model other than the primary, so it differs from `all_curves`. `note`: the same in words. |
 
 The two base64 images make the response large (about 1.5 MB for the example above).
 
@@ -294,10 +325,12 @@ when `SPINECOBB_UI=0`.
   least 5 degrees in that region", not "not measured". The reported numbers come
   from the vertebra-corner models (method 1): each of the three committee members
   measures the image on the same crop, and for each curve the service reports the
-  curve of the member whose angle is the median (a member that finds no such curve
-  counts as 0 degrees; if the median is 0 the curve is not reported). The
-  vertebrae, the review checks and the flag come from the first (default) member.
-  With `SPINECOBB_COMMITTEE=0` only the default model runs.
+  curve of one member, chosen as described in
+  [Which model's angle is reported](#which-models-angle-is-reported); that
+  member is named in `upper_curve.source` / `lower_curve.source`. The vertebrae,
+  `all_curves`, the review checks, the flag and the overlay come from the first
+  (default, "primary") member. With `SPINECOBB_COMMITTEE=0` only the default model
+  runs.
 - **Flagged for review.** `confidence.flagged` is set when any check fails. The
   checks cover: the number and order of the vertebrae found (17 expected),
   implausible spacing, width or height jumps, overlapping vertebrae or a gap that
@@ -332,6 +365,54 @@ when `SPINECOBB_UI=0`.
   degrees sets `agrees: false` and flags the result. Method 2 also chooses the crop
   that method 1 runs on (`crop_box`).
 
+### Which model's angle is reported
+
+Each image is measured by three corner models; the first is the primary model
+of its path (`landmark` for films, `landmark_photo` for the photo path). For
+each curve the service then reports the whole curve (angle, end vertebrae, apex
+and lines) of one of them:
+
+- **Films (standard path), default `committee`:** the model whose angle is the
+  middle of the three (a model that finds no such curve counts as 0 degrees; if
+  the middle value is 0 the curve is not reported). On the test films this was
+  more accurate than any single model.
+- **Photo path (phone photos, and any image sent with `photo=always`), default
+  `primary`:** the photo model's own curve, exactly as with
+  `SPINECOBB_COMMITTEE=0`. On a user's own real images on this path (phone
+  photos, clean web images, small low-quality images; a therapist's labels) the
+  photo model alone was within 10 degrees more often than the middle of three,
+  so v3.1 reports it there.
+- `angle_source=primary|committee` (query parameter) or `SPINECOBB_ANGLE_SOURCE`
+  (for both paths) changes this. The confidence level, `model_spread_deg`,
+  `member_angles_deg` and `members` are computed from all three models either way.
+
+#### Large curves
+
+Most of the models read large curves too low, and the middle of three then
+throws away the one model that read the curve right. So, on top of either
+choice above, when for one curve the three models disagree by more than 5
+degrees and the independent spine-centreline measurement (`second_opinion`)
+shows a curve of at least 45 degrees there (50 degrees on the photo path), the
+service reports the **highest** of the three readings for that curve.
+`upper_curve.source.selection` is then `"highest"`, `confidence.severe_rule`
+says which curve, and `confidence.reasons` gets the line "the models disagree
+and the spine line suggests a large curve; the highest model reading is
+reported". The thresholds were fitted on development data only. On the test
+sets this fixed many under-read large curves; it also produces some new
+over-reads (a reading more than 10 degrees above the true angle), so a curve
+reported this way deserves a look. `SPINECOBB_SEVERE_RULE=0` turns the rule off;
+the thresholds are in `spinecobb/committee.json`.
+
+#### Comparing settings from one run
+
+One response holds enough to score both angle sources: `member_angles_deg.upper[0]`
+(and `lower[0]`) is always the primary model's angle, and `upper_curve.angle_deg`
+is what the service reported under the angle source of the request. Where
+`confidence.severe_rule.upper` is `true`, the large-curve rule replaced the
+choice with the highest value of `member_angles_deg.upper`; the median of the
+three values is the committee's choice without the rule. So one test run can be
+scored as "primary", "committee", and each with or without the rule.
+
 ### Confidence level
 
 `confidence.level` says how well the three corner models agree on the angles:
@@ -365,15 +446,17 @@ vertebra L is the angle between U's upper endplate and L's lower endplate:
 
     angle(U, L) = | tilt_superior_deg(U) - tilt_inferior_deg(L) |
 
-The tilts belong to the default (first) corner model, whose corners are in
-`vertebrae`. Each model computes its curves with this formula, so for the reported
-end vertebrae it gives the first value of `confidence.member_angles_deg` (to
-within 0.1 degree, from the rounded tilts). The reported `angle_deg` is the
-committee's median and can come from another member, so it can differ; with
-`SPINECOBB_COMMITTEE=0` the formula reproduces `angle_deg` itself. Example from a
-real response for a clean film: the default model measured the upper curve from
-T6 to T11 at 24.9 degrees (`member_angles_deg.upper[0]`; the committee reported
-23.4):
+The tilts belong to the default (first, primary) corner model, whose corners are
+in `vertebrae`. Each model computes its curves with this formula, so for the
+primary model's end vertebrae it gives the first value of
+`confidence.member_angles_deg` (to within 0.1 degree, from the rounded tilts).
+When the reported curve comes from another member (`upper_curve.source.member`
+is not the first entry of `confidence.members`), its `angle_deg` can differ;
+when it comes from the primary model (always with `SPINECOBB_COMMITTEE=0`, and by
+default on the photo path unless the large-curve rule fired) the formula
+reproduces `angle_deg` itself. Example from a real response for a clean film:
+the default model measured the upper curve from T6 to T11 at 24.9 degrees
+(`member_angles_deg.upper[0]`; the committee reported 23.4 from another member):
 
 | Vertebra | `tilt_superior_deg` | `tilt_inferior_deg` |
 |---|---|---|
@@ -405,8 +488,10 @@ screen) is handled before the measurement:
 3. The vertebra corners are found with the photo corner model
    (`weights/landmark_photo.onnx`), which was trained with photo effects. It is
    the first member of the photo committee, with `landmark_alt.onnx` and
-   `landmark.onnx`; the centreline cross-check and the angles work as for any
-   other image.
+   `landmark.onnx`. By default the photo model's own angle is reported (the
+   other two give the confidence level and can be reported by the large-curve
+   rule; see [Which model's angle is reported](#which-models-angle-is-reported));
+   the centreline cross-check works as for any other image.
 
 All coordinates in the response, and the two returned images, then refer to the
 straightened film, not to the uploaded photo (`coordinate_space: "rectified"`).
@@ -477,7 +562,9 @@ Environment variables read by the service:
 | `SPINECOBB_RECTIFY` | `1` | Phone-photo handling (see [Phone photos](#phone-photos)). `0` treats every upload as a film unless a request asks for `photo=always`, and removes the `rectified` key (`rectification` stays). Grey images are not affected either way. |
 | `SPINECOBB_PHOTO_MODE` | `auto` | Default of the `photo` query parameter: `auto`, `always` or `never`. With `SPINECOBB_RECTIFY=0` and this unset, the default is `never`. An invalid value is logged at start-up and ignored. |
 | `SPINECOBB_PHOTO_GATE` | `1` | Review-flag thresholds for colour photos (grey images sent with `photo=always` always use the standard thresholds). `1`: thresholds tuned for photos (`spinecobb/photo_gate.json`; photos whose film edges were not found are always flagged). On simulated photos about 87% of the unflagged results were within 10 degrees (target 95%), so an unflagged photo result still needs a look. `0`: the standard thresholds, which did worse on the same photos (about 79%). Films always use the standard thresholds. |
-| `SPINECOBB_COMMITTEE` | `1` | `1`: three corner models measure each image and each reported angle is their median, with a confidence level. `0`: only the default corner model of each path runs (about a third of the time per image and less memory; `confidence.level` and the other committee fields are `null`). |
+| `SPINECOBB_COMMITTEE` | `1` | `1`: three corner models measure each image, with a confidence level; the reported angle follows `SPINECOBB_ANGLE_SOURCE` and the large-curve rule. `0`: only the default corner model of each path runs and its angle is reported (about a third of the time per image and less memory; `confidence.level` and the other committee fields are `null`, the large-curve rule never applies). |
+| `SPINECOBB_ANGLE_SOURCE` | unset (films `committee`, photo path `primary`, from `spinecobb/committee.json`) | `committee`: the model with the middle angle of the three; `primary`: the path's default model. Applies to both paths; the `angle_source` query parameter overrides it per request. An invalid value is logged at start-up and ignored. See [Which model's angle is reported](#which-models-angle-is-reported). |
+| `SPINECOBB_SEVERE_RULE` | `1` | The [large-curve rule](#large-curves): report the highest of the three readings when they disagree by more than 5 degrees and the spine-centreline measurement shows a large curve. `0` turns it off (then the angle source alone decides). |
 | `SPINECOBB_COMMITTEE_WEIGHTS` | `weights/landmark_alt.onnx,weights/landmark_upstream.onnx` (Docker: the same under `/app/`) | Comma-separated paths of the extra committee members for films (the default model `SPINECOBB_WEIGHTS` is always the first member). `none` leaves only the default model. A missing or unreadable file is logged and skipped; `/api/health` lists it under `models.committee.missing`. |
 | `SPINECOBB_COMMITTEE_PHOTO_WEIGHTS` | `weights/landmark_alt.onnx,weights/landmark.onnx` (Docker: the same under `/app/`) | The same for photos (the photo model `SPINECOBB_PHOTO_WEIGHTS` is the first member). |
 | `SPINECOBB_UI` | `1` | `0` removes the web page (`/` and `/static/`); the API is unchanged. |
@@ -495,10 +582,15 @@ at a time; two runs each, nearly identical):
 
 | Mode | Clean film (594x1616) | Phone photo (1948x2598) | Memory idle / after requests |
 |---|---|---|---|
-| Default (committee of three corner models) | 16.8 s | 17.6-17.9 s | 585 MiB / 897 MiB |
+| Default (committee of three corner models) | 16.7-16.9 s | 17.6-17.9 s | 585 MiB / 892 MiB |
 | `SPINECOBB_COMMITTEE=0` (one corner model) | 5.7 s | 6.3 s | 380 MiB / 574 MiB |
 
-Memory is `docker stats` after start-up and after four requests.
+Memory is `docker stats` after start-up and after four requests. For v3.1 the
+default row's film time and the memory were measured again (two runs of the
+film; the four requests were two default requests, one `photo=always` and one
+`angle_source=primary`); the phone-photo time and the `SPINECOBB_COMMITTEE=0` row
+are from v3.0. v3.1 runs the same models and does the same work per image; the
+angle source and the large-curve rule only choose among readings already made.
 
 - Outside Docker on the same Mac (2 threads) the times were the same within a few
   tenths of a second.
@@ -553,10 +645,17 @@ needs no build step. Set `SPINECOBB_UI=0` to turn it off in production.
   still be wrong; a high level is not a guarantee. If a member file is missing,
   the service measures with the members it has, and a two-model committee gives a
   less reliable level (see `/api/health`).
-- Severe curves tend to be under-measured; the experimental `SPINECOBB_STRAIGHTEN`
-  path targets them and is off by default.
+- Severe curves tend to be under-measured. The large-curve rule reports the
+  highest of the three readings when they disagree and the centreline shows a
+  large curve; it fixes many under-reads but not all (when all three models read
+  low together it does not fire), and it can over-read. On small, low-quality
+  images large curves were seen wrong in both directions by 10-30 degrees. The
+  experimental `SPINECOBB_STRAIGHTEN` path also targets severe curves and is off
+  by default.
 - Phone photos are less accurate than films and are flagged more often. The photo
-  path has been tested on simulated photos only, not yet on real phone photos.
+  path was developed on simulated photos; a first check by a user on a small set
+of real images (11 phone photos, 11 clean web images, 30 small low-quality
+images) is what moved the photo path to the photo model's own angle in v3.1.
   The flag is less reliable on photos than on films: an unflagged photo result
   is wrong more often than an unflagged film result. A photo must show the whole
   film flat and in focus; a photo converted to grey, a cropped screenshot or a

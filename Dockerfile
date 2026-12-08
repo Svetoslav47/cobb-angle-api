@@ -32,6 +32,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SPINECOBB_RECTIFY=1 \
     SPINECOBB_PHOTO_GATE=1 \
     SPINECOBB_COMMITTEE=1 \
+    SPINECOBB_SEVERE_RULE=1 \
     SPINECOBB_COMMITTEE_WEIGHTS=/app/weights/landmark_alt.onnx,/app/weights/landmark_upstream.onnx \
     SPINECOBB_COMMITTEE_PHOTO_WEIGHTS=/app/weights/landmark_alt.onnx,/app/weights/landmark.onnx \
     SPINECOBB_LOG_LEVEL=INFO

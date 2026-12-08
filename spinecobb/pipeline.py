@@ -111,6 +111,16 @@ COMMITTEE_EXTRA = [_ROOT / "weights" / "landmark_alt.onnx", _ROOT / "weights" / 
 COMMITTEE_PHOTO_EXTRA = [_ROOT / "weights" / "landmark_alt.onnx", _ROOT / "weights" / "landmark.onnx"]
 COMMITTEE_HIGH_DEG = 3.71
 COMMITTEE_LOW_DEG = 8.53
+# v3.1: source of the reported angle per path ("committee" = the median member,
+# "primary" = the path's default model, exactly as with the committee off) and
+# the large-curve rule (the highest member when the members disagree widely
+# and the centreline shows a large curve). Defaults in spinecobb/committee.json
+# (films: committee, photos: primary; rule on). The API reads
+# $SPINECOBB_ANGLE_SOURCE, the ``angle_source`` query parameter and
+# $SPINECOBB_SEVERE_RULE (0 = off). The level, spreads and member angles always
+# come from all members.
+DEFAULT_SEVERE_RULE = True
+ANGLE_SOURCES = ("primary", "committee")
 
 
 def _env_paths(var: str, default: List[Path]) -> List[Path]:
@@ -266,6 +276,10 @@ class MeasureResult:
     # committee: member names and angles per curve, spread, level (empty when
     # the committee is off or has fewer than two members).
     committee: Dict[str, Any] = field(default_factory=dict)
+    # v3.1: where the reported curves come from: {"primary": name,
+    # "angle_source": "primary"|"committee", "upper": {"member", "selection"},
+    # "lower": {...}}; selection is "primary", "median" or "highest"
+    selection: Dict[str, Any] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------
@@ -407,7 +421,8 @@ class CobbPipeline:
                  photo_config: Any = "default", photo_detector: Any = None,
                  photo_gate: Optional[bool] = None, photo_mode: Optional[str] = None,
                  committee: Optional[bool] = None, committee_members: Optional[List[Any]] = None,
-                 committee_photo_members: Optional[List[Any]] = None):
+                 committee_photo_members: Optional[List[Any]] = None,
+                 severe_rule: Optional[bool] = None, angle_source: Optional[str] = None):
         """centerline: injected method-2 estimator (built lazily when None).
         use_centerline: False disables method 2 entirely (and therefore the crop).
         crop: False runs method 1 on the whole image (method 2 still cross-checks).
@@ -465,6 +480,15 @@ class CobbPipeline:
         self._committee_extra = committee_members
         self._committee_photo_extra = committee_photo_members
         self.committee_missing: List[str] = []
+        # v3.1: large-curve rule (None = DEFAULT_SEVERE_RULE and committee.json)
+        # and the angle source per path (None = committee.json defaults; a value
+        # applies to both paths)
+        from .committee import check_angle_source, load_angle_source, load_severe_rule
+        self.severe_rule_cfg = load_severe_rule()
+        self.severe_rule = (DEFAULT_SEVERE_RULE if severe_rule is None else bool(severe_rule)) \
+            and bool(self.severe_rule_cfg.get("enabled"))
+        self.angle_source = (load_angle_source() if angle_source is None
+                             else {p: check_angle_source(angle_source) for p in ("standard", "photo")})
 
 
     @property
@@ -562,23 +586,60 @@ class CobbPipeline:
             return [_member_name(d) for d in ds]
         return {"enabled": True, "members": lst(g), "photo_members": lst(ph),
                 "missing": sorted(set(self.committee_missing)),
-                "levels_deg": {"high_max": COMMITTEE_HIGH_DEG, "low_above": COMMITTEE_LOW_DEG}}
+                "levels_deg": {"high_max": COMMITTEE_HIGH_DEG, "low_above": COMMITTEE_LOW_DEG},
+                "severe_rule": self.severe_rule_status()}
 
-    def _committee_fuse(self, cobb: CobbResult, member_cobbs: List[CobbResult], names: List[str]):
-        """(cobb with the median member's upper / lower curves, info dict)."""
+    def severe_rule_status(self) -> Dict[str, Any]:
+        """For /api/health: whether the large-curve rule is on and its thresholds per path."""
+        cfg = self.severe_rule_cfg
+
+        def th(p: Dict[str, Any]) -> Dict[str, Any]:
+            return {"enabled": bool(self.severe_rule and p.get("enabled")),
+                    "min_spread_deg": p.get("min_spread_deg"), "min_centreline_deg": p.get("min_centreline_deg")}
+        return {"enabled": bool(self.committee and self.severe_rule),
+                "standard": th(cfg.get("standard", {})), "photo": th(cfg.get("photo", {}))}
+
+    def angle_source_status(self) -> Dict[str, str]:
+        """For /api/health: the effective default angle source per path
+        ("primary" on both when the committee is off)."""
+        if not self.committee:
+            return {"standard": "primary", "photo": "primary"}
+        return dict(self.angle_source)
+
+    def _committee_fuse(self, cobb: CobbResult, member_cobbs: List[CobbResult], names: List[str],
+                        centre: Any = None, photo: bool = False, source: str = "committee"):
+        """(cobb with the reported upper / lower curves, info dict). Base choice
+        per curve: the median member (source "committee") or the first member
+        (source "primary"); the large-curve rule replaces it with the highest
+        member when it fires."""
+        from .committee import severe_pick
         allc = [cobb] + member_cobbs
-        info: Dict[str, Any] = {"members": names}
+        info: Dict[str, Any] = {"members": names, "angle_source": source}
         out = {}
         spreads = []
+        rule = self.severe_rule_cfg.get("photo" if photo else "standard") if self.severe_rule else None
+        fired = {}
         for slot in ("upper", "lower"):
             curves = [getattr(c, slot) for c in allc]
             a = np.array([0.0 if c is None else float(c.angle_deg) for c in curves])
             med = float(np.median(a))
-            k = int(np.argmin(np.abs(a - med)))
-            out[slot] = curves[k] if med > 0 else None
+            if source == "primary":
+                k, sel = 0, "primary"
+                out[slot] = curves[0]
+            else:
+                k, sel = int(np.argmin(np.abs(a - med))), "median"
+                out[slot] = curves[k] if med > 0 else None
+            cc = getattr(centre, slot, None) if centre is not None else None
+            ks = severe_pick(a, None if cc is None else getattr(cc, "angle_deg", None), rule)
+            fired[slot] = ks is not None and curves[ks] is not None
+            if fired[slot]:
+                k, sel = ks, "highest"
+                out[slot] = curves[k]
             sp = float(a.max() - a.min())
             spreads.append(sp)
-            info[slot] = {"angles_deg": [float(round(v, 2)) for v in a], "spread_deg": sp, "from": names[k]}
+            info[slot] = {"angles_deg": [float(round(v, 2)) for v in a], "spread_deg": sp, "from": names[k],
+                          "selection": sel, "severe_rule": fired[slot]}
+        info["severe_rule"] = fired
         info["spread_deg"] = float(max(spreads))
         info["level"] = committee_level(info["spread_deg"])
         import dataclasses
@@ -699,7 +760,12 @@ class CobbPipeline:
         info["reason"] = "severe curve on the centreline (%.0f deg)" % largest
         return info, det, ccl
 
-    def measure(self, image: np.ndarray, photo_mode: Optional[str] = None) -> MeasureResult:
+    def measure(self, image: np.ndarray, photo_mode: Optional[str] = None,
+                angle_source: Optional[str] = None) -> MeasureResult:
+        """photo_mode / angle_source: per-call overrides (None = the pipeline's)."""
+        if angle_source is not None:
+            from .committee import check_angle_source
+            angle_source = check_angle_source(angle_source)
         if image is None or not isinstance(image, np.ndarray) or image.ndim not in (2, 3) or image.size == 0:
             raise ValueError("image must be a non-empty (H,W) or (H,W,C) numpy array")
         if WEB_PANEL_SPLIT:
@@ -712,11 +778,12 @@ class CobbPipeline:
                 found = None
             if found is not None:
                 (x0, y0, x1, y1), pinfo = found
-                res = self._measure_one(np.ascontiguousarray(image[y0:y1, x0:x1]), photo_mode)
+                res = self._measure_one(np.ascontiguousarray(image[y0:y1, x0:x1]), photo_mode, angle_source)
                 return _panel_to_upload(res, (x0, y0, x1, y1), image.shape[:2], int(pinfo.get("panels", 2)))
-        return self._measure_one(image, photo_mode)
+        return self._measure_one(image, photo_mode, angle_source)
 
-    def _measure_one(self, image: np.ndarray, photo_mode: Optional[str] = None) -> MeasureResult:
+    def _measure_one(self, image: np.ndarray, photo_mode: Optional[str] = None,
+                     angle_source: Optional[str] = None) -> MeasureResult:
         t_start = time.perf_counter()
         if image.dtype != np.uint8:   # contract is uint8; be lenient with 16-bit / float input
             image = cv2.normalize(image.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
@@ -773,11 +840,11 @@ class CobbPipeline:
         # committee: the extra members on the same crop with the same passes
         member_cobbs: List[CobbResult] = []
         member_names: List[str] = []
+        primary_name = _member_name(self.photo_detector if rect.get("applied") else self.detector)
         if alt is None and self.committee:
             extra = self.committee_members(bool(rect.get("applied")))
             if extra:
-                d0 = det1 if det1 is not None else self.detector
-                member_names = [_member_name(d0)]
+                member_names = [primary_name]
                 for d in extra:
                     t1 = time.perf_counter()
                     r = self._detect_fused(work, to_orig, h, det=d)
@@ -831,7 +898,25 @@ class CobbPipeline:
         if member_cobbs:
             # angles from the committee; corners, checks and the flag above stay
             # with the default member
-            cobb, committee_info = self._committee_fuse(cobb, member_cobbs, member_names)
+            src = angle_source or self.angle_source["photo" if rect.get("applied") else "standard"]
+            cobb, committee_info = self._committee_fuse(cobb, member_cobbs, member_names, centre=second,
+                                                        photo=bool(rect.get("applied")), source=src)
+            if any(committee_info.get("severe_rule", {}).values()):
+                from .committee import SEVERE_RULE_REASON
+                conf.details["severe_rule"] = 1.0
+                if SEVERE_RULE_REASON not in conf.reasons:
+                    conf.reasons.append(SEVERE_RULE_REASON)
+        # where the reported curves come from
+        if committee_info:
+            selection = {"primary": primary_name, "angle_source": committee_info["angle_source"]}
+            for s_ in ("upper", "lower"):
+                rep = getattr(cobb, s_) is not None
+                selection[s_] = {"member": committee_info[s_]["from"] if rep else None,
+                                 "selection": committee_info[s_]["selection"]}
+        else:
+            selection = {"primary": primary_name, "angle_source": "primary",
+                         **{s_: {"member": primary_name if getattr(cobb, s_) is not None else None,
+                                 "selection": "primary"} for s_ in ("upper", "lower")}}
         conf_ms = (time.perf_counter() - t0) * 1000.0
         geom_ms = max(0.0, infer_total_ms - infer_ms)
         total = (time.perf_counter() - t_start) * 1000.0
@@ -841,7 +926,8 @@ class CobbPipeline:
                              timings_ms=timings, passes=passes, pass_names=names,
                              centerline=second if st.get("applied") else cl, crop=decision, crop_box=box,
                              crosscheck=xc, straighten=st, rectify=rect,
-                             display_image=image if rect.get("applied") else None, committee=committee_info)
+                             display_image=image if rect.get("applied") else None, committee=committee_info,
+                             selection=selection)
 
     # ------------------------------------------------------------------ JSON
     def _curve_json(self, c: Optional[Curve], names: List[str]) -> Optional[Dict[str, Any]]:
@@ -876,9 +962,10 @@ class CobbPipeline:
             sup_t, inf_t = tl[0::2], tl[1::2]
         else:
             sup_t, inf_t = endplate_tilts(lm)
+        sel = getattr(result, "selection", None) or {}
         out = {
-            "upper_curve": self._curve_json(result.cobb.upper, names),
-            "lower_curve": self._curve_json(result.cobb.lower, names),
+            "upper_curve": self._with_source(self._curve_json(result.cobb.upper, names), sel.get("upper")),
+            "lower_curve": self._with_source(self._curve_json(result.cobb.lower, names), sel.get("lower")),
             "all_curves": [self._curve_json(c, names) for c in result.cobb.curves],
             "confidence": dict({
                 "score": float(round(float(result.confidence.score), 2)),
@@ -901,6 +988,7 @@ class CobbPipeline:
             "crop_box": ([int(v) for v in result.crop_box]
                          if getattr(result, "crop_box", None) is not None else None),
         }
+        out["reported_curves"] = self._reported_json(sel)
         if self.straighten:   # key present only when the experimental option is on
             out["straightened"] = self._straighten_json(result)
         rc = getattr(result, "rectify", None) or {}
@@ -925,16 +1013,45 @@ class CobbPipeline:
                 "quarter_turns": int(rc.get("quarter_turns", 0))}
         return out
 
+    @staticmethod
+    def _with_source(cj: Optional[Dict[str, Any]], src: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """upper_curve / lower_curve: add {"member", "selection"}."""
+        if cj is None or not src:
+            return cj
+        cj["source"] = {"member": src.get("member"), "selection": src.get("selection")}
+        return cj
+
+    @staticmethod
+    def _reported_json(sel: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Top-level statement of which entries are authoritative."""
+        if not sel:
+            return None
+        prim = sel.get("primary")
+        other = {s: bool(sel.get(s, {}).get("member") not in (None, prim)) for s in ("upper", "lower")}
+        note = ("upper_curve and lower_curve are the reported results. all_curves and vertebrae come from the "
+                "primary model (%s, drawn on the overlay)" % prim)
+        if other["upper"] and other["lower"]:
+            note += "; both reported curves come from other models, so they differ from all_curves"
+        elif any(other.values()):
+            note += "; the reported %s curve comes from another model, so it differs from all_curves" % (
+                "upper" if other["upper"] else "lower")
+        return {"authoritative": ["upper_curve", "lower_curve"], "all_curves_from": prim,
+                "angle_source": sel.get("angle_source"), "from_other_model": other, "note": note + "."}
+
     def _committee_json(self, result: MeasureResult) -> Dict[str, Any]:
-        """confidence.level / model_spread_deg / member_angles_deg (null when the
-        committee is off or has fewer than two members)."""
+        """confidence.level / model_spread_deg / member_angles_deg / members /
+        reported_member / severe_rule (null when the committee is off or has
+        fewer than two members)."""
         c = getattr(result, "committee", None) or {}
         if not c:
-            return {"level": None, "model_spread_deg": None, "member_angles_deg": None, "members": None}
+            return {"level": None, "model_spread_deg": None, "member_angles_deg": None, "members": None,
+                    "reported_member": None, "severe_rule": None}
         return {"level": c.get("level"),
                 "model_spread_deg": {s: _r1(c[s]["spread_deg"]) for s in ("upper", "lower")},
                 "member_angles_deg": {s: [_r1(v) for v in c[s]["angles_deg"]] for s in ("upper", "lower")},
-                "members": list(c.get("members", []))}
+                "members": list(c.get("members", [])),
+                "reported_member": {s: c[s].get("from") for s in ("upper", "lower")},
+                "severe_rule": {s: bool(c[s].get("severe_rule", False)) for s in ("upper", "lower")}}
 
     def _straighten_json(self, result: MeasureResult) -> Optional[Dict[str, Any]]:
         """None unless the straighten-then-detect path produced the reported result."""

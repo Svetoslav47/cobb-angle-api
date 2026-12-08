@@ -70,3 +70,6 @@ def test_real_pipeline_on_synthetic_image():
     assert {"upper_curve", "lower_curve", "confidence", "vertebrae", "image"} <= set(payload)
     assert payload["image"] == {"width": 512, "height": 1024}
     assert isinstance(payload["confidence"]["flagged"], bool)
+    # v3.1: films report the committee median by default and say so
+    assert payload["reported_curves"]["angle_source"] == "committee"
+    assert set(payload["reported_curves"]["from_other_model"]) == {"upper", "lower"}
