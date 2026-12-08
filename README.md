@@ -132,9 +132,10 @@ curl -sS -F "file=@xray.jpg" "http://127.0.0.1:8000/api/measure?tta=false"
 curl -sS -F "file=@photo.jpg" "http://127.0.0.1:8000/api/measure?photo=always"
 ```
 
-See `examples/measure.sh`, `examples/client.py` (standard-library Python client)
-and `examples/map_to_photo.py` (maps the returned points back onto an uploaded
-phone photo).
+See `examples/measure.sh`, `examples/client.py` (standard-library Python client),
+`examples/map_to_photo.py` (maps the returned points back onto an uploaded
+phone photo) and `examples/angle_between.py` (the angle between two vertebrae you
+choose).
 
 Response `200` (a real response, trimmed: one of 17 vertebrae, one of 3 curves, two
 of 60 centreline points, base64 strings shortened):
@@ -164,7 +165,8 @@ of 60 centreline points, base64 strings shortened):
   "all_curves": [ { "angle_deg": 24.1, "...": "same shape as upper_curve" } ],
   "confidence": {"score": 0.57, "flagged": false, "reasons": []},
   "vertebrae": [
-    {"name": "T1", "corners": [[456.0, 122.4], [590.9, 115.2], [463.3, 187.1], [594.5, 177.4]], "score": 0.58}
+    {"name": "T1", "corners": [[456.0, 122.4], [590.9, 115.2], [463.3, 187.1], [594.5, 177.4]], "score": 0.58,
+     "tilt_superior_deg": -3.1, "tilt_inferior_deg": -4.2}
   ],
   "image": {"width": 1115, "height": 2526},
   "timings_ms": {"total": 10769.7, "inference": 10749.9},
@@ -205,6 +207,7 @@ points with `rectification.H_inv` (see [Phone photos](#phone-photos)).
 | `confidence.flagged` | `true` = the result needs review before use (see [Reading the result](#reading-the-result)). |
 | `confidence.reasons` | Human-readable reasons for the flag; empty when not flagged. |
 | `vertebrae` | T1..L5: `corners` in the order top-left, top-right, bottom-left, bottom-right; `score` is the detector's confidence for that vertebra. |
+| `vertebrae[].tilt_superior_deg`, `vertebrae[].tilt_inferior_deg` | Signed tilt, in degrees (one decimal), of the vertebra's upper (top-left to top-right corner) and lower (bottom-left to bottom-right corner) endplate against the image horizontal, in the same pixel space as the corners. Range -90 to 90; positive when the image-right end of the endplate is lower in the image. See [Measuring between vertebrae you choose](#measuring-between-vertebrae-you-choose). |
 | `image` | Size of the image the coordinates refer to: the decoded upload, or the straightened film when `coordinate_space` is `"rectified"`. |
 | `timings_ms` | Server-side processing time; `inference` is the model time. |
 | `model` | Name of the corner model and number of augmented passes used. |
@@ -286,6 +289,38 @@ when `SPINECOBB_UI=0`.
   degrees even when both are right. `second_opinion.max_difference_deg` above 10
   degrees sets `agrees: false` and flags the result. Method 2 also chooses the crop
   that method 1 runs on (`crop_box`).
+
+### Measuring between vertebrae you choose
+
+The reported end vertebrae are the most tilted ones on each side of a curve.
+A clinician may pick a vertebra one or two levels away, and the angle can then
+differ by several degrees (see the example below), so every vertebra carries the
+tilt of its two endplates. The Cobb angle between an upper vertebra U and a lower
+vertebra L is the angle between U's upper endplate and L's lower endplate:
+
+    angle(U, L) = | tilt_superior_deg(U) - tilt_inferior_deg(L) |
+
+This is exactly how `upper_curve`, `lower_curve` and `all_curves` are computed;
+from the rounded tilts in the response the result can differ from the reported
+`angle_deg` by 0.1 degree. Example from a real response for a clean film, whose
+`upper_curve` runs from T6 to T11 with `angle_deg` 24.9:
+
+| Vertebra | `tilt_superior_deg` | `tilt_inferior_deg` |
+|---|---|---|
+| T5 | 8.6 | 9.6 |
+| T6 | 11.4 | 11.0 |
+| T11 | -12.7 | -13.5 |
+| T12 | -9.4 | -7.6 |
+
+- T6 to T11: |11.4 - (-13.5)| = 24.9 degrees (the reported curve).
+- T5 to T12: |8.6 - (-7.6)| = 16.2 degrees.
+
+`examples/angle_between.py` does this on a saved response:
+
+```sh
+curl -sS -F "file=@xray.jpg" http://127.0.0.1:8000/api/measure > result.json
+python examples/angle_between.py result.json T5 T12    # T5-T12: 16.2 deg
+```
 
 ### Phone photos
 

@@ -33,7 +33,7 @@ import numpy as np
 
 from .confidence import Confidence, ConfidenceConfig, assess, crosscheck_details
 from .cropping import CropDecision, CropFraming, crop_image, plan_crop, to_original
-from .geometry import measure_curves
+from .geometry import endplate_tilts, measure_curves
 from .types import BL, BR, TL, TR, VERTEBRA_NAMES, CobbResult, Curve, LandmarkResult
 
 DEFAULT_MODEL_NAME = "vld-resnet34"
@@ -705,6 +705,15 @@ class CobbPipeline:
         sc = np.asarray(result.landmarks.scores, dtype=np.float64).reshape(-1)
         names = vertebra_names(lm.shape[0])
         h, w = result.image_shape
+        # signed endplate tilts (spinecobb.geometry.endplate_tilts, as stored by
+        # measure_curves: superior, inferior per vertebra), in the corners' space.
+        # Cobb angle between vertebrae u (upper) and l (lower):
+        # |tilt_superior[u] - tilt_inferior[l]|
+        tl = np.asarray(getattr(result.cobb, "tilts_deg", np.zeros(0)), np.float64).reshape(-1)
+        if tl.size == 2 * lm.shape[0]:
+            sup_t, inf_t = tl[0::2], tl[1::2]
+        else:
+            sup_t, inf_t = endplate_tilts(lm)
         out = {
             "upper_curve": self._curve_json(result.cobb.upper, names),
             "lower_curve": self._curve_json(result.cobb.lower, names),
@@ -716,7 +725,8 @@ class CobbPipeline:
             },
             "vertebrae": [
                 {"name": names[i], "corners": [_pt(p) for p in lm[i]],
-                 "score": float(round(float(sc[i]), 2)) if i < len(sc) else 0.0}
+                 "score": float(round(float(sc[i]), 2)) if i < len(sc) else 0.0,
+                 "tilt_superior_deg": _r1(sup_t[i]), "tilt_inferior_deg": _r1(inf_t[i])}
                 for i in range(lm.shape[0])
             ],
             "image": {"width": int(w), "height": int(h)},
