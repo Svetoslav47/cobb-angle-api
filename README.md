@@ -638,15 +638,53 @@ angle source and the large-curve rule only choose among readings already made.
 
 - Outside Docker on the same Mac (2 threads) the times were the same within a few
   tenths of a second.
-- An x86-64 server has not been measured. The `linux/amd64` image builds and
-  starts (checked under emulation, health only). Measure on the target before
-  sizing.
 - `?tta=false` runs one pass per model instead of six; it is faster but drops the
   pass-agreement checks.
 - Requests are queued inside the process (`SPINECOBB_MAX_CONCURRENCY`,
   `SPINECOBB_MAX_QUEUE`). To use more CPUs, raise `SPINECOBB_THREADS` first; more
   concurrency or more workers multiplies memory (each worker loads all the models).
 - Clients should allow a long timeout (the example client uses 120 s).
+
+### On x86-64 with 1 or 2 vCPUs
+
+Measured on GitHub-hosted x86-64 machines with the container capped by
+`docker run --cpus` (v3.1 image; v3.2 does the same work per image). Three runs,
+each of which landed on a different processor. Each figure is the median of five
+requests after one warm-up, in seconds, fastest run first. The test pictures are
+synthetic.
+
+| CPUs | Mode | Seconds per request (three runs) |
+|---|---|---|
+| 2 | Default (film) | 7.6 / 8.7 / 15.3 |
+| 2 | `photo=always&angle_source=primary` (photo path) | 7.9 / 9.1 / 16.1 |
+| 2 | `SPINECOBB_COMMITTEE=0` | 2.6 / 3.0 / 5.2 |
+| 1 | Default (film) | 14.1 / 16.4 / 29.8 |
+| 1 | `photo=always&angle_source=primary` (photo path) | 14.7 / 17.1 / 30.5 |
+| 1 | `SPINECOBB_COMMITTEE=0` | 4.8 / 5.6 / 10.0 |
+
+Processors, in the same order: AMD EPYC 9V45, Intel Xeon 6975P-C, AMD EPYC 9V74.
+The 1-CPU rows use one thread.
+
+- **The processor matters as much as the CPU count.** The slowest run took twice
+  as long as the fastest. The work is entirely CPU-bound, so halving the CPUs
+  doubles the time.
+- **With 1 vCPU, set `SPINECOBB_THREADS=1` and `OMP_NUM_THREADS=1`.** The
+  container default of 2 threads was 4-8% slower there and was throttled almost
+  continuously.
+- **Memory:** peak 0.93-1.10 GiB in the default mode and 0.56-0.69 GiB with
+  `SPINECOBB_COMMITTEE=0`, as `docker stats` counts it; 1.4-1.6 GiB and
+  0.9-1.0 GiB when the file cache of the model files is counted too. Give the
+  container at least 2 GiB in the default mode and 1 GiB with one corner model.
+- **Start-up:** 2-4.5 s from container start until the models are loaded, with
+  the model files read from disk (one run took 8.4 s). This excludes pulling
+  the image (1.17 GB), which a platform that starts containers on demand adds
+  to its first request.
+- **Not measured on any managed platform** (for example Google Cloud Run). Its
+  processors may be slower than these; measure there before sizing.
+
+The workflow `.github/workflows/x86-timing.yml` repeats this measurement for
+every version tag and on demand (Actions tab, "x86 timing"); the processor it
+ran on is in each run's summary.
 
 ## Security and privacy
 

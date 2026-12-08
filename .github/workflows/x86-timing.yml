@@ -1,0 +1,75 @@
+# Times the service on a GitHub-hosted x86-64 runner with the container capped to
+# 1 and 2 CPUs (docker run --cpus). Results: the job summary (markdown table) and
+# the artifact "x86-timing" (JSON, numbers only). No image is stored or uploaded:
+# the test pictures are synthetic and generated inside the job.
+name: x86 timing
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      requests:
+        description: "Timed requests per configuration (after one warm-up)"
+        default: "5"
+      only:
+        description: "Optional subset, e.g. 2:d:default,1:1:single (cpus:threads|d:mode)"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-timing-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  timing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Runner hardware
+        run: |
+          lscpu
+          nproc
+          free -m
+          docker version --format 'docker {{.Server.Version}}'
+          stat -fc %T /sys/fs/cgroup
+
+      - name: Build image
+        run: |
+          start=$(date +%s)
+          docker build -t cobb-angle-api:ci .
+          echo "build took $(( $(date +%s) - start )) s"
+          docker image ls cobb-angle-api:ci
+
+      - name: Time requests
+        env:
+          REQUESTS: ${{ github.event.inputs.requests || '5' }}
+          ONLY: ${{ github.event.inputs.only || '' }}
+        run: |
+          python3 scripts/x86_timing.py --image cobb-angle-api:ci \
+            --requests "$REQUESTS" --only "$ONLY" --cold \
+            --json "$RUNNER_TEMP/x86-timing.json" --markdown "$RUNNER_TEMP/x86-timing.md"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/x86-timing.md" ]; then
+            cat "$RUNNER_TEMP/x86-timing.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No timing table (the timing step failed early; see its log)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload numbers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-timing
+          path: ${{ runner.temp }}/x86-timing.json
+          if-no-files-found: warn
+          retention-days: 90

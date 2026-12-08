@@ -8,7 +8,7 @@ This document is for the people who review and deploy the service. Deployment st
 
 - **Input and output:** you send one frontal spine X-ray, or a phone photo of one. You get back the upper (thoracic) and lower (lumbar) Cobb angles, the vertebrae and lines each angle was measured from, the tilt of every vertebra, and a confidence level.
 - **Self-hosted:** it runs entirely on your own server, on CPU, with no call to any outside service. Images are processed in memory and are not stored.
-- **Speed:** about 18 seconds per image with the default settings, about 6 seconds in the lighter single-model mode.
+- **Speed:** about 8–16 seconds per image on an x86 server with 2 vCPUs and 14–30 seconds with 1 vCPU, depending on the processor. The lighter single-model mode takes about a third of that.
 - **Accuracy on good films:** about 95% of curves are within 10° of the labelled angle.
 
 ## How it works
@@ -113,12 +113,19 @@ Neither signal reaches the point where an unflagged result can go out unchecked.
 
 ### Speed and resources
 
-| Mode | Time per image | Peak memory |
-|---|---|---|
-| Default (three corner models) | about 18 s | about 1.1 GB |
-| `SPINECOBB_COMMITTEE=0` (one corner model) | about 6 s | about 0.8 GB |
+Time per image:
 
-Measured with 2 CPU threads on an Apple laptop, outside a container. The README has the container figures. An x86 server has not been measured.
+| Where | Default (three corner models) | `SPINECOBB_COMMITTEE=0` (one corner model) |
+|---|---|---|
+| x86-64 server, 2 vCPUs | 8–16 s | 3–5 s |
+| x86-64 server, 1 vCPU | 14–30 s | 5–10 s |
+| Apple laptop, 2 threads | about 18 s | about 6 s |
+
+- **The x86 figures** come from GitHub's hosted x86-64 machines with the container capped to 1 or 2 CPUs. Three runs landed on three different processors, and the slowest took twice as long as the fastest. No managed platform such as Google Cloud Run was measured; its processors may be slower.
+- **Memory:** about 1.1 GB at peak in the default mode and 0.7 GB with one corner model. Give the container at least 2 GiB, or 1 GiB with one corner model.
+- **Start-up:** 2–5 seconds once the image is on the machine. Pulling the 1.2 GB image comes on top when a platform starts containers on demand.
+- **With 1 vCPU, set the thread count to 1.** The README has the settings.
+- **The one-model mode has no confidence level,** because the level comes from the three models disagreeing.
 
 ## How we suggest using it
 
@@ -132,4 +139,4 @@ Measured with 2 CPU threads on an Apple laptop, outside a container. The README 
 
 - **Prototype, not a certified product.** Clinical use in the EU requires certification as a medical device.
 - **What limits it now:** every model was trained on the same few hundred research films. Further training on simulated variations of those films stopped helping on real films, so the next real gain needs new labelled images, above all from the kind of pictures your users send.
-- **Not yet verified:** timing on an x86 server, any real phone photo, and the per-curve level on labelled real images.
+- **Not yet verified:** timing on a managed platform, any real phone photo, and the per-curve level on labelled real images.

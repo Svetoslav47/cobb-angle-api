@@ -2,6 +2,19 @@
 
 All versions are research prototypes; none is cleared for clinical use.
 
+## v3.2.1 (2026-12-08)
+
+No change to the service or its results; documentation and a measurement only.
+
+- **Timing on x86-64 with 1 and 2 vCPUs** is now measured and in the README
+  ("On x86-64 with 1 or 2 vCPUs") and the report: about 8-16 s per image with
+  2 vCPUs and 14-30 s with 1 vCPU in the default mode, depending on the
+  processor; memory and start-up figures are there too.
+- **With 1 vCPU, set `SPINECOBB_THREADS=1` and `OMP_NUM_THREADS=1`.**
+- New workflow `.github/workflows/x86-timing.yml` (and `scripts/x86_timing.py`)
+  repeats the measurement on GitHub's x86-64 machines for every version tag and
+  on demand. It uses synthetic pictures and uploads numbers only.
+
 ## v3.2 (2026-12-08)
 
 What changed:
