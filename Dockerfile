@@ -6,12 +6,15 @@
 # (do not benchmark that image on the Mac; emulated inference is very slow).
 FROM python:3.11-slim
 
-# Paths of the three ONNX models inside the build context. The crop framing
+# Paths of the five ONNX models inside the build context. The crop framing
 # calibrated for the centreline model ships inside the package
 # (spinecobb/crop_framing.json) and matches weights/centerline.onnx.
-# The photo corner model is used only for colour photos of a film.
+# The photo corner model is used only for colour photos of a film; the alt and
+# upstream corner models are the extra committee members.
 ARG MODEL_PATH=weights/landmark.onnx
 ARG PHOTO_MODEL_PATH=weights/landmark_photo.onnx
+ARG ALT_MODEL_PATH=weights/landmark_alt.onnx
+ARG UPSTREAM_MODEL_PATH=weights/landmark_upstream.onnx
 ARG CENTERLINE_MODEL_PATH=weights/centerline.onnx
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -28,6 +31,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SPINECOBB_MAX_CONCURRENCY=1 \
     SPINECOBB_RECTIFY=1 \
     SPINECOBB_PHOTO_GATE=1 \
+    SPINECOBB_COMMITTEE=1 \
+    SPINECOBB_COMMITTEE_WEIGHTS=/app/weights/landmark_alt.onnx,/app/weights/landmark_upstream.onnx \
+    SPINECOBB_COMMITTEE_PHOTO_WEIGHTS=/app/weights/landmark_alt.onnx,/app/weights/landmark.onnx \
     SPINECOBB_LOG_LEVEL=INFO
 
 # libgomp1: OpenMP runtime used by onnxruntime / opencv wheels on slim images.
@@ -45,6 +51,8 @@ COPY spinecobb/ ./spinecobb/
 COPY api/ ./api/
 COPY ${MODEL_PATH} /app/weights/landmark.onnx
 COPY ${PHOTO_MODEL_PATH} /app/weights/landmark_photo.onnx
+COPY ${ALT_MODEL_PATH} /app/weights/landmark_alt.onnx
+COPY ${UPSTREAM_MODEL_PATH} /app/weights/landmark_upstream.onnx
 COPY ${CENTERLINE_MODEL_PATH} /app/weights/centerline.onnx
 
 # Byte-compile now so a read-only root filesystem works without __pycache__ writes.

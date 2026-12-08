@@ -13,10 +13,14 @@ Vertebra-Landmark-Detection:
 - `spinecobb/geometry.py`, function `aasce_cobb_angles`: a re-implementation of the
   angle formula in the project's `cobb_evaluate.py` (kept for comparison only; the
   service reports the angles from `measure_curves`).
-- `weights/landmark.onnx` and `weights/landmark_photo.onnx`: two corner models
-  with the project's network architecture, each exported to ONNX after further
-  training of its published weights (the second one is used only for colour
-  photos of a film).
+- The four corner models in `weights/` all have the project's network
+  architecture:
+  - `weights/landmark_upstream.onnx`: the project's published weights, converted
+    to ONNX without further training;
+  - `weights/landmark.onnx`, `weights/landmark_alt.onnx` and
+    `weights/landmark_photo.onnx`: each exported to ONNX after further training
+    of the published weights (`landmark_photo.onnx` is used for photos of a
+    film).
 
 The licence of that project follows in full:
 

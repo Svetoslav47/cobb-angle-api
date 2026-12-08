@@ -212,6 +212,10 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     SPINECOBB_PHOTO_MODE=auto|always|never is the default of the ``photo`` query
     parameter (which uploads take the photo path; default "auto", or "never"
     when SPINECOBB_RECTIFY=0). An invalid value is logged and ignored.
+    SPINECOBB_COMMITTEE=0 measures with the single default corner model per
+    path instead of the committee (default on: spinecobb.pipeline.DEFAULT_COMMITTEE);
+    SPINECOBB_COMMITTEE_WEIGHTS / SPINECOBB_COMMITTEE_PHOTO_WEIGHTS override the
+    extra member files (comma-separated). A missing member is logged and skipped.
 
     If the centreline model cannot be loaded the service still measures with
     the landmark model alone (no crop, no cross-check); /api/health shows it.
@@ -249,6 +253,10 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
             from spinecobb.pipeline import DEFAULT_PHOTO_GATE
 
             kw["photo_gate"] = _env_flag("SPINECOBB_PHOTO_GATE", DEFAULT_PHOTO_GATE)
+        if "committee" in inspect.signature(CobbPipeline).parameters:
+            from spinecobb.pipeline import DEFAULT_COMMITTEE
+
+            kw["committee"] = _env_flag("SPINECOBB_COMMITTEE", DEFAULT_COMMITTEE)
     except (TypeError, ValueError, ImportError):
         kw = {}
     pl = CobbPipeline(detector=detector, tta=True, use_centerline=use_cl, crop=_env_flag("SPINECOBB_CROP", True),
@@ -258,6 +266,16 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     getattr(pl, "detector", None)
     if getattr(pl, "rectify", False):
         getattr(pl, "photo_detector", None)   # falls back to the ordinary model (logged) when missing
+    if getattr(pl, "committee", False) and hasattr(pl, "committee_members"):
+        # extra corner models of the committee; a missing or broken member is
+        # logged and skipped, down to the single default model
+        try:
+            pl.committee_members(False)
+            if getattr(pl, "rectify", False):
+                pl.committee_members(True)
+        except Exception:
+            log.exception("committee members could not be loaded; continuing with the default model")
+            pl.committee = False
     pl.centerline_error = None
     if use_cl:
         try:
@@ -293,6 +311,8 @@ def _model_status(pl: Any) -> Dict[str, Any]:
         "centerline": {"enabled": use_cl or getattr(pl, "centerline_error", None) is not None,
                        "loaded": bool(use_cl and cl is not None), "weights": wname(cl)},
         "crop": bool(pl is not None and use_cl and cl is not None and getattr(pl, "crop", False)),
+        "committee": (pl.committee_status() if pl is not None and hasattr(pl, "committee_status")
+                      else {"enabled": False}),
     }
 
 
@@ -391,7 +411,7 @@ def create_app(
         st = _model_status(pl)
         return {"status": "ok", "model_loaded": pl is not None,
                 "models": {"landmark": st["landmark"], "photo_landmark": st["photo_landmark"],
-                           "centerline": st["centerline"]},
+                           "centerline": st["centerline"], "committee": st["committee"]},
                 "crop_enabled": st["crop"]}
 
     @app.post("/api/measure")

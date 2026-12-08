@@ -94,6 +94,46 @@ DEFAULT_PHOTO_GATE = True
 PHOTO_GATE_PATH = Path(__file__).resolve().parent / "photo_gate.json"
 
 
+# Committee of corner models (the default). The default model of each path
+# (``detector`` / ``photo_detector``) is the first member; the extra members
+# below run on the same crop with the same augmented passes and each reported
+# curve is the one of the member with the median angle (a member without that
+# curve counts as 0 deg). Corners, checks, flag and overlay stay with the
+# default member. ``confidence.level`` grades the agreement (largest spread
+# between members, either curve): high <= COMMITTEE_HIGH_DEG < medium
+# <= COMMITTEE_LOW_DEG < low. The thresholds were fitted on development data
+# only. The API reads $SPINECOBB_COMMITTEE (0 = the single default model) and
+# $SPINECOBB_COMMITTEE_WEIGHTS / $SPINECOBB_COMMITTEE_PHOTO_WEIGHTS
+# (comma-separated extra member files; "none" = no extra members).
+DEFAULT_COMMITTEE = True
+_ROOT = Path(__file__).resolve().parents[1]
+COMMITTEE_EXTRA = [_ROOT / "weights" / "landmark_alt.onnx", _ROOT / "weights" / "landmark_upstream.onnx"]
+COMMITTEE_PHOTO_EXTRA = [_ROOT / "weights" / "landmark_alt.onnx", _ROOT / "weights" / "landmark.onnx"]
+COMMITTEE_HIGH_DEG = 3.71
+COMMITTEE_LOW_DEG = 8.53
+
+
+def _env_paths(var: str, default: List[Path]) -> List[Path]:
+    v = os.environ.get(var)
+    if v is None or not v.strip():
+        return list(default)
+    if v.strip().lower() in ("none", "0", "off"):
+        return []
+    return [Path(x.strip()) for x in v.split(",") if x.strip()]
+
+
+def _member_name(d: Any) -> str:
+    """Member name for the response and health: the weight file's stem."""
+    wp = getattr(d, "weights_path", None)
+    return Path(str(wp)).stem if wp else (type(d).__name__ if d is not None else "member")
+
+
+def committee_level(spread: Optional[float]) -> Optional[str]:
+    if spread is None:
+        return None
+    if spread <= COMMITTEE_HIGH_DEG:
+        return "high"
+    return "medium" if spread <= COMMITTEE_LOW_DEG else "low"
 # Only part of the spine in view (the second method's spine line is too short
 # for the spine's width: lumbar films, close-ups, collages): the result is
 # flagged and the first reason says so, naming the image edge the spine runs off.
@@ -223,6 +263,9 @@ class MeasureResult:
     # this result refers to (the API draws the overlay on it).
     rectify: Dict[str, Any] = field(default_factory=dict)
     display_image: Optional[np.ndarray] = None
+    # committee: member names and angles per curve, spread, level (empty when
+    # the committee is off or has fewer than two members).
+    committee: Dict[str, Any] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------
@@ -362,7 +405,9 @@ class CobbPipeline:
                  straighten_min_deg: float = 50.0, straighten_level_select: str = "topk",
                  straighten_refine: Optional[bool] = None, rectify: Optional[bool] = None,
                  photo_config: Any = "default", photo_detector: Any = None,
-                 photo_gate: Optional[bool] = None, photo_mode: Optional[str] = None):
+                 photo_gate: Optional[bool] = None, photo_mode: Optional[str] = None,
+                 committee: Optional[bool] = None, committee_members: Optional[List[Any]] = None,
+                 committee_photo_members: Optional[List[Any]] = None):
         """centerline: injected method-2 estimator (built lazily when None).
         use_centerline: False disables method 2 entirely (and therefore the crop).
         crop: False runs method 1 on the whole image (method 2 still cross-checks).
@@ -407,6 +452,20 @@ class CobbPipeline:
         # default_photo_landmark_weights(); falls back to the ordinary detector)
         self._photo_detector = photo_detector
         self._photo_detector_tried = photo_detector is not None
+        # committee: None = DEFAULT_COMMITTEE. committee_members /
+        # committee_photo_members: injected EXTRA members (detector objects; the
+        # default model of the path is always the first member); None = built
+        # lazily from COMMITTEE_EXTRA / COMMITTEE_PHOTO_EXTRA or their environment
+        # variables (missing or broken
+        # files are logged and skipped).
+        # with an injected default detector (tests, tools) the committee is only
+        # used when asked for explicitly or given its members
+        self.committee = (bool(committee) if committee is not None
+                          else bool(DEFAULT_COMMITTEE and (detector is None or committee_members is not None)))
+        self._committee_extra = committee_members
+        self._committee_photo_extra = committee_photo_members
+        self.committee_missing: List[str] = []
+
 
     @property
     def detector(self) -> Any:
@@ -441,6 +500,90 @@ class CobbPipeline:
                         "photo landmark model could not be loaded; photos use the ordinary landmark model")
                     self._photo_detector = None
         return self._photo_detector if self._photo_detector is not None else self.detector
+
+    def _load_member(self, path: Any, cache: Dict[str, Any]) -> Any:
+        key = str(Path(path).resolve())
+        if key in cache:
+            return cache[key]
+        det = None
+        for cand in (self._detector, self._photo_detector):
+            wp = getattr(cand, "weights_path", None)
+            if cand is not None and wp and str(Path(str(wp)).resolve()) == key:
+                det = cand
+        if det is None:
+            if not Path(key).is_file():
+                import logging
+                logging.getLogger(__name__).warning("committee member missing: %s", Path(key).name)
+                self.committee_missing.append(Path(key).name)
+                cache[key] = None
+                return None
+            try:
+                from spinecobb.model import LandmarkDetector
+                nt = getattr(self._detector, "num_threads", None)
+                det = LandmarkDetector(weights=key, **({"num_threads": nt} if nt else {}))
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("committee member could not be loaded: %s", Path(key).name)
+                self.committee_missing.append(Path(key).name)
+                det = None
+        cache[key] = det
+        return det
+
+    def committee_members(self, photo: bool) -> List[Any]:
+        """Extra members (beyond the path's default model) actually available."""
+        if not self.committee:
+            return []
+        attr = "_committee_photo_extra" if photo else "_committee_extra"
+        cur = getattr(self, attr)
+        if cur is None:
+            cache = getattr(self, "_committee_cache", None)
+            if cache is None:
+                cache = self._committee_cache = {}
+            default = self.photo_detector if photo else self.detector
+            dkey = str(Path(str(getattr(default, "weights_path", "") or "")).resolve()) if default is not None else ""
+            cur = []
+            for w in (_env_paths("SPINECOBB_COMMITTEE_PHOTO_WEIGHTS", COMMITTEE_PHOTO_EXTRA) if photo
+                      else _env_paths("SPINECOBB_COMMITTEE_WEIGHTS", COMMITTEE_EXTRA)):
+                if str(Path(w).resolve()) == dkey:
+                    continue          # the default model is already the first member
+                d = self._load_member(w, cache)
+                if d is not None and d is not default:
+                    cur.append(d)
+            setattr(self, attr, cur)
+        return [d for d in cur if d is not None]
+
+    def committee_status(self) -> Dict[str, Any]:
+        """For /api/health: member weight file names per path (default first)."""
+        if not self.committee:
+            return {"enabled": False}
+        g = [self.detector] + self.committee_members(False)
+        ph = ([self.photo_detector] + self.committee_members(True)) if self.rectify else []
+        def lst(ds):
+            return [_member_name(d) for d in ds]
+        return {"enabled": True, "members": lst(g), "photo_members": lst(ph),
+                "missing": sorted(set(self.committee_missing)),
+                "levels_deg": {"high_max": COMMITTEE_HIGH_DEG, "low_above": COMMITTEE_LOW_DEG}}
+
+    def _committee_fuse(self, cobb: CobbResult, member_cobbs: List[CobbResult], names: List[str]):
+        """(cobb with the median member's upper / lower curves, info dict)."""
+        allc = [cobb] + member_cobbs
+        info: Dict[str, Any] = {"members": names}
+        out = {}
+        spreads = []
+        for slot in ("upper", "lower"):
+            curves = [getattr(c, slot) for c in allc]
+            a = np.array([0.0 if c is None else float(c.angle_deg) for c in curves])
+            med = float(np.median(a))
+            k = int(np.argmin(np.abs(a - med)))
+            out[slot] = curves[k] if med > 0 else None
+            sp = float(a.max() - a.min())
+            spreads.append(sp)
+            info[slot] = {"angles_deg": [float(round(v, 2)) for v in a], "spread_deg": sp, "from": names[k]}
+        info["spread_deg"] = float(max(spreads))
+        info["level"] = committee_level(info["spread_deg"])
+        import dataclasses
+        fused = dataclasses.replace(cobb, upper=out["upper"], lower=out["lower"])
+        return fused, info
 
     @property
     def centerline(self) -> Any:
@@ -627,6 +770,20 @@ class CobbPipeline:
             to_orig = (lambda lm: to_original(lm, box)) if box is not None else _identity_map
             det1 = self.photo_detector if rect.get("applied") else None
             names, passes, infer_ms, fused, used, cobb, pass_cobbs = self._detect_fused(work, to_orig, h, det=det1)
+        # committee: the extra members on the same crop with the same passes
+        member_cobbs: List[CobbResult] = []
+        member_names: List[str] = []
+        if alt is None and self.committee:
+            extra = self.committee_members(bool(rect.get("applied")))
+            if extra:
+                d0 = det1 if det1 is not None else self.detector
+                member_names = [_member_name(d0)]
+                for d in extra:
+                    t1 = time.perf_counter()
+                    r = self._detect_fused(work, to_orig, h, det=d)
+                    infer_ms += (time.perf_counter() - t1) * 1000.0
+                    member_cobbs.append(r[5])
+                    member_names.append(_member_name(d))
         infer_total_ms = (time.perf_counter() - t0) * 1000.0
 
         # 4. confidence (with the cross-check when method 2 ran)
@@ -670,6 +827,11 @@ class CobbPipeline:
                     conf.flagged = True
                     conf.score = float(min(conf.score, cfg.flagged_score_cap))
         xc = crosscheck_details(cobb, second) if est is not None else {}
+        committee_info: Dict[str, Any] = {}
+        if member_cobbs:
+            # angles from the committee; corners, checks and the flag above stay
+            # with the default member
+            cobb, committee_info = self._committee_fuse(cobb, member_cobbs, member_names)
         conf_ms = (time.perf_counter() - t0) * 1000.0
         geom_ms = max(0.0, infer_total_ms - infer_ms)
         total = (time.perf_counter() - t_start) * 1000.0
@@ -679,7 +841,7 @@ class CobbPipeline:
                              timings_ms=timings, passes=passes, pass_names=names,
                              centerline=second if st.get("applied") else cl, crop=decision, crop_box=box,
                              crosscheck=xc, straighten=st, rectify=rect,
-                             display_image=image if rect.get("applied") else None)
+                             display_image=image if rect.get("applied") else None, committee=committee_info)
 
     # ------------------------------------------------------------------ JSON
     def _curve_json(self, c: Optional[Curve], names: List[str]) -> Optional[Dict[str, Any]]:
@@ -718,11 +880,11 @@ class CobbPipeline:
             "upper_curve": self._curve_json(result.cobb.upper, names),
             "lower_curve": self._curve_json(result.cobb.lower, names),
             "all_curves": [self._curve_json(c, names) for c in result.cobb.curves],
-            "confidence": {
+            "confidence": dict({
                 "score": float(round(float(result.confidence.score), 2)),
                 "flagged": bool(result.confidence.flagged),
                 "reasons": [str(r) for r in result.confidence.reasons],
-            },
+            }, **self._committee_json(result)),
             "vertebrae": [
                 {"name": names[i], "corners": [_pt(p) for p in lm[i]],
                  "score": float(round(float(sc[i]), 2)) if i < len(sc) else 0.0,
@@ -762,6 +924,17 @@ class CobbPipeline:
                 "film_outline_found": bool(rc.get("quad_found")) and not rc.get("quad_rejected"),
                 "quarter_turns": int(rc.get("quarter_turns", 0))}
         return out
+
+    def _committee_json(self, result: MeasureResult) -> Dict[str, Any]:
+        """confidence.level / model_spread_deg / member_angles_deg (null when the
+        committee is off or has fewer than two members)."""
+        c = getattr(result, "committee", None) or {}
+        if not c:
+            return {"level": None, "model_spread_deg": None, "member_angles_deg": None, "members": None}
+        return {"level": c.get("level"),
+                "model_spread_deg": {s: _r1(c[s]["spread_deg"]) for s in ("upper", "lower")},
+                "member_angles_deg": {s: [_r1(v) for v in c[s]["angles_deg"]] for s in ("upper", "lower")},
+                "members": list(c.get("members", []))}
 
     def _straighten_json(self, result: MeasureResult) -> Optional[Dict[str, Any]]:
         """None unless the straighten-then-detect path produced the reported result."""

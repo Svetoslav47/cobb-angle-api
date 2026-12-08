@@ -28,8 +28,10 @@ docker-compose.yml
 Dockerfile
 .dockerignore
 requirements-dev.txt
-# Model files: only the three ONNX models the service loads.
+# Model files: only the five ONNX models the service loads.
 weights/*
 !weights/landmark.onnx
 !weights/landmark_photo.onnx
+!weights/landmark_alt.onnx
+!weights/landmark_upstream.onnx
 !weights/centerline.onnx

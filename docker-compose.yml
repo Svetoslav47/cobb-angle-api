@@ -5,6 +5,8 @@ services:
       args:
         MODEL_PATH: weights/landmark.onnx
         PHOTO_MODEL_PATH: weights/landmark_photo.onnx
+        ALT_MODEL_PATH: weights/landmark_alt.onnx
+        UPSTREAM_MODEL_PATH: weights/landmark_upstream.onnx
         CENTERLINE_MODEL_PATH: weights/centerline.onnx
     image: cobb-angle-api:latest
     # The target server is x86-64; remove this line to build natively on another architecture.
@@ -27,6 +29,9 @@ services:
       SPINECOBB_PHOTO_MODE: "auto"
       # Review-flag thresholds tuned for photos ("0" = the standard thresholds; see README).
       SPINECOBB_PHOTO_GATE: "1"
+      # Three corner models vote on each angle ("0" = one model: about a third of
+      # the time per image and less memory; no confidence level).
+      SPINECOBB_COMMITTEE: "1"
       # Set to "0" to remove the optional web page at /.
       SPINECOBB_UI: "1"
     security_opt:

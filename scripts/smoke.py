@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Smoke check: the three ONNX models load, and one synthetic grey image and one
+"""Smoke check: the five ONNX models load (three of them vote as a committee), and one synthetic grey image and one
 synthetic colour photo of a film go through the pipeline.
 
 Starts no server. Run from the repository root:  python scripts/smoke.py
@@ -40,7 +40,12 @@ def main() -> int:
     img = np.linspace(40, 200, 2048)[:, None] * np.ones((1, 800)) + rng.normal(0, 8, (2048, 800))
     img = np.clip(img, 0, 255).astype(np.uint8)
 
-    pl = CobbPipeline(detector=det, centerline=cl, tta=True, photo_detector=photo_det)
+    pl = CobbPipeline(detector=det, centerline=cl, tta=True, photo_detector=photo_det, committee=True)
+    st = pl.committee_status()
+    print(f"committee:        {', '.join(st['members'])}; photos: {', '.join(st['photo_members'])}")
+    if st["missing"] or len(st["members"]) != 3 or len(st["photo_members"]) != 3:
+        print(f"FAIL: committee members missing: {st['missing']}")
+        return 1
     t1 = time.perf_counter()
     payload = pl.to_json(pl.measure(img))
     dt = time.perf_counter() - t1
@@ -50,6 +55,10 @@ def main() -> int:
     print(f"upper={up and up['angle_deg']} lower={lo and lo['angle_deg']} "
           f"flagged={payload['confidence']['flagged']} (a synthetic image is expected to be flagged)")
     required = {"upper_curve", "lower_curve", "confidence", "vertebrae", "image", "second_opinion"}
+    print(f"confidence level={payload['confidence']['level']} members={payload['confidence']['members']}")
+    if payload["confidence"]["members"] is None:
+        print("FAIL: the committee did not run")
+        return 1
     missing = required - set(payload)
     if missing:
         print(f"FAIL: missing keys {sorted(missing)}")

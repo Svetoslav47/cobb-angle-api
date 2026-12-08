@@ -6,18 +6,28 @@
 
 A self-hosted HTTP service that measures the upper (thoracic) and lower (lumbar)
 Cobb angles on a frontal (PA/AP) spine X-ray. One image goes in as a file upload;
-the JSON response carries both angles, the end and apex vertebrae, the corners of
-the 17 vertebrae T1-L5, a confidence score with a "flagged for review" flag, and a
-second, independent measurement used as a cross-check. Inference runs on the CPU
-through ONNX Runtime with three bundled models (`weights/landmark.onnx`, vertebra
-corners; `weights/landmark_photo.onnx`, vertebra corners on phone photos of a film;
-`weights/centerline.onnx`, spine centreline); PyTorch is not needed. Phone photos of
-a film are accepted (see [Phone photos](#phone-photos)).
+the JSON response carries both angles, the end and apex vertebrae, the corners and
+endplate tilts of the 17 vertebrae T1-L5, a confidence level (high, medium, low), a
+"flagged for review" flag, and a second, independent measurement used as a
+cross-check. Three differently trained vertebra-corner models measure every image
+and each reported angle is the median of their three angles (a committee); the
+spread between them gives the confidence level. Inference runs on the CPU through
+ONNX Runtime with five bundled models; PyTorch is not needed:
+
+| File | Role |
+|---|---|
+| `weights/landmark.onnx` | Vertebra corners: the default model for films (first committee member) and the third member for photos. |
+| `weights/landmark_photo.onnx` | Vertebra corners on phone photos of a film: the default model for photos. |
+| `weights/landmark_alt.onnx` | Vertebra corners, trained differently: second committee member on both paths. |
+| `weights/landmark_upstream.onnx` | Vertebra corners, the upstream project's published model: third member for films. |
+| `weights/centerline.onnx` | Spine centreline (crop and cross-check). |
+
+Phone photos of a film are accepted (see [Phone photos](#phone-photos)).
 
 Contents: `api/` (FastAPI app and the optional page), `spinecobb/` (inference,
-geometry, confidence checks, phone-photo film finder), `weights/` (the three
-models), `tests/`,
-`scripts/smoke.py`, `examples/`.
+geometry, confidence checks, committee, phone-photo film finder), `weights/` (the
+five models), `tests/`, `scripts/smoke.py`, `examples/`, `CHANGELOG.md`,
+`REPORT.md` (measured accuracy), `LICENSE`, `THIRD_PARTY_NOTICES.md`.
 
 ## Quick start
 
@@ -32,6 +42,12 @@ The compose file builds for `linux/amd64` (remove the `platform:` line to build
 for another architecture), publishes the port on `127.0.0.1:8000` only, and runs the
 container read-only with all capabilities dropped (see
 [Security and privacy](#security-and-privacy)).
+
+Building for `linux/amd64` on an Apple Silicon Mac: use Docker's BuildKit builder
+(`docker buildx build --platform linux/amd64 ...`, which `docker compose` uses
+when buildx is installed). The legacy builder (`docker build` without buildx) was
+seen to take the arm64 variant of the base image despite `--platform linux/amd64`
+and then fail; on an x86-64 server a plain `docker build` builds natively.
 
 ### Plain Docker
 
@@ -58,18 +74,18 @@ pip install -r requirements.txt
 SPINECOBB_THREADS=2 uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-The models are found at `weights/landmark.onnx`, `weights/landmark_photo.onnx` and
-`weights/centerline.onnx` relative to the repository unless `SPINECOBB_WEIGHTS` /
-`SPINECOBB_PHOTO_WEIGHTS` / `SPINECOBB_CENTERLINE_WEIGHTS` say otherwise. Keep
-`--workers 1`: each worker loads all the models (see
-[Resources and timing](#resources-and-timing)).
+The models are found in `weights/` relative to the repository unless
+`SPINECOBB_WEIGHTS` / `SPINECOBB_PHOTO_WEIGHTS` / `SPINECOBB_CENTERLINE_WEIGHTS` /
+`SPINECOBB_COMMITTEE_WEIGHTS` / `SPINECOBB_COMMITTEE_PHOTO_WEIGHTS` say otherwise
+(see [Configuration](#configuration)). Keep `--workers 1`: each worker loads all
+the models (see [Resources and timing](#resources-and-timing)).
 
 Checks:
 
 ```sh
 pip install -r requirements-dev.txt
 python -m pytest          # unit tests; synthetic data only, no image files needed
-python scripts/smoke.py   # the three models load; a synthetic film and a synthetic photo go through
+python scripts/smoke.py   # the five models load; a synthetic film and a synthetic photo go through
 ```
 
 ## API reference
@@ -88,7 +104,14 @@ no-referrer` and a same-origin `Content-Security-Policy`.
   "models": {
     "landmark":       {"loaded": true, "weights": "landmark.onnx"},
     "photo_landmark": {"enabled": true, "loaded": true, "weights": "landmark_photo.onnx"},
-    "centerline":     {"enabled": true, "loaded": true, "weights": "centerline.onnx"}
+    "centerline":     {"enabled": true, "loaded": true, "weights": "centerline.onnx"},
+    "committee": {
+      "enabled": true,
+      "members": ["landmark", "landmark_alt", "landmark_upstream"],
+      "photo_members": ["landmark_photo", "landmark_alt", "landmark"],
+      "missing": [],
+      "levels_deg": {"high_max": 3.71, "low_above": 8.53}
+    }
   },
   "crop_enabled": true
 }
@@ -101,6 +124,7 @@ no-referrer` and a same-origin `Content-Security-Policy`.
 | `models.landmark` | The corner-detection model (method 1, produces the reported angles). `weights` is the file name only. |
 | `models.photo_landmark` | The corner model used for phone photos. `enabled` follows `SPINECOBB_RECTIFY`. If the file is missing or cannot be loaded, the service still starts, photos are measured with the ordinary corner model, and this shows `loaded: false` (the reason goes to the server log). |
 | `models.centerline` | The centreline model (method 2, the cross-check). If it fails to load, the service keeps measuring with method 1 alone and shows `loaded: false` here. |
+| `models.committee` | The corner-model committee. `enabled: false` when `SPINECOBB_COMMITTEE=0`. `members` / `photo_members`: the models that actually loaded for films and for photos, default first. `missing`: member files that were missing or failed to load; the service still starts and measures with the members it has (with only the default model left there is no confidence level). `levels_deg`: the spread thresholds of the confidence level. |
 | `crop_enabled` | Whether method 1 runs on a crop around the spine found by method 2. |
 
 ### `POST /api/measure`
@@ -137,50 +161,59 @@ See `examples/measure.sh`, `examples/client.py` (standard-library Python client)
 phone photo) and `examples/angle_between.py` (the angle between two vertebrae you
 choose).
 
-Response `200` (a real response, trimmed: one of 17 vertebrae, one of 3 curves, two
-of 60 centreline points, base64 strings shortened):
+Response `200` (a real response for a clean film, default settings, trimmed: one
+of 17 vertebrae, one of 3 curves, two of 60 centreline points, base64 strings
+shortened):
 
 ```json
 {
   "upper_curve": {
-    "angle_deg": 24.1,
-    "upper_end_vertebra": "T2",
-    "lower_end_vertebra": "T10",
+    "angle_deg": 23.4,
+    "upper_end_vertebra": "T6",
+    "lower_end_vertebra": "T11",
     "apex_vertebra": "T8",
-    "convex_side": "right",
+    "convex_side": "left",
     "region": "thoracic",
-    "upper_line": [[474.1, 215.4], [599.8, 196.9]],
-    "lower_line": [[391.1, 1247.1], [547.0, 1291.1]]
+    "upper_line": [[205.6, 392.5], [299.9, 409.4]],
+    "lower_line": [[202.9, 842.8], [309.9, 817.7]]
   },
   "lower_curve": {
-    "angle_deg": 35.7,
-    "upper_end_vertebra": "T10",
+    "angle_deg": 20.2,
+    "upper_end_vertebra": "T11",
     "lower_end_vertebra": "L3",
     "apex_vertebra": "L1",
-    "convex_side": "left",
+    "convex_side": "right",
     "region": "lumbar",
-    "upper_line": [[427.4, 1150.9], [577.7, 1192.9]],
-    "lower_line": [[470.5, 2091.8], [649.2, 2026.3]]
+    "upper_line": [[181.5, 778.1], [296.7, 757.2]],
+    "lower_line": [[205.3, 1201.8], [334.8, 1224.5]]
   },
-  "all_curves": [ { "angle_deg": 24.1, "...": "same shape as upper_curve" } ],
-  "confidence": {"score": 0.57, "flagged": false, "reasons": []},
+  "all_curves": [{"angle_deg": 13.2, "...": "same shape as upper_curve"}],
+  "confidence": {
+    "score": 0.67,
+    "flagged": false,
+    "reasons": [],
+    "level": "medium",
+    "model_spread_deg": {"upper": 4.6, "lower": 3.0},
+    "member_angles_deg": {"upper": [24.9, 20.3, 23.4], "lower": [22.8, 20.2, 19.8]},
+    "members": ["landmark", "landmark_alt", "landmark_upstream"]
+  },
   "vertebrae": [
-    {"name": "T1", "corners": [[456.0, 122.4], [590.9, 115.2], [463.3, 187.1], [594.5, 177.4]], "score": 0.58,
-     "tilt_superior_deg": -3.1, "tilt_inferior_deg": -4.2}
+    {"name": "T1", "corners": [[220.6, 75.3], [321.5, 71.1], [224.8, 113.9], [322.1, 110.5]], "score": 0.51,
+     "tilt_superior_deg": -2.3, "tilt_inferior_deg": -2.0}
   ],
-  "image": {"width": 1115, "height": 2526},
-  "timings_ms": {"total": 10769.7, "inference": 10749.9},
+  "image": {"width": 594, "height": 1616},
+  "timings_ms": {"total": 16437.9, "inference": 16428.8},
   "model": {"name": "vld-resnet34", "tta_passes": 6},
-  "second_opinion": {"upper_angle_deg": 20.4, "lower_angle_deg": 32.0, "max_difference_deg": 3.7, "agrees": true},
-  "centerline": [[520.1, 115.4], [524.2, 154.9]],
+  "second_opinion": {"upper_angle_deg": 23.2, "lower_angle_deg": 22.1, "max_difference_deg": 1.7, "agrees": true},
+  "centerline": [[270.3, 76.8], [274.0, 102.1]],
   "crop_box": null,
-  "rectified": null,
   "coordinate_space": "uploaded",
   "rectification": {"applied": false, "mode": "auto", "H": null, "H_inv": null, "rectified_size": null},
+  "rectified": null,
   "display_jpeg_base64": "/9j/4AAQ...",
   "overlay_png_base64": "iVBORw0K...",
-  "overlay_scale": 0.6331838565022422,
-  "request_id": "9799aedafe66"
+  "overlay_scale": 0.98989898989899,
+  "request_id": "fe84ae47dedd"
 }
 ```
 
@@ -201,16 +234,20 @@ points with `rectification.H_inv` (see [Phone photos](#phone-photos)).
 | `*.upper_end_vertebra`, `*.lower_end_vertebra` | End vertebrae; the angle is measured between the superior endplate of the upper one and the inferior endplate of the lower one. |
 | `*.apex_vertebra` | Vertebra furthest from the line joining the end vertebrae. |
 | `*.convex_side` | `"left"` or `"right"` **of the image** (not of the patient). |
-| `*.upper_line`, `*.lower_line` | The two endplate lines the angle is measured between, two points each. |
+| `*.upper_line`, `*.lower_line` | The two endplate lines the angle is measured between, two points each. With the committee, the curve (its end vertebrae, apex and lines) is the one found by the member whose angle is the median, so the lines can differ slightly from the corners in `vertebrae`. |
 | `all_curves` | Every curve of at least 5 degrees found on the spine, top to bottom, same shape as above. |
 | `confidence.score` | 0-1. Unflagged results are in 0.5-1, flagged ones in 0-0.49. |
 | `confidence.flagged` | `true` = the result needs review before use (see [Reading the result](#reading-the-result)). |
 | `confidence.reasons` | Human-readable reasons for the flag; empty when not flagged. |
-| `vertebrae` | T1..L5: `corners` in the order top-left, top-right, bottom-left, bottom-right; `score` is the detector's confidence for that vertebra. |
+| `confidence.level` | `"high"`, `"medium"` or `"low"`: how well the three corner models agree (see [Confidence level](#confidence-level)). `null` when the committee is off or fewer than two members loaded. |
+| `confidence.model_spread_deg` | `{upper, lower}`: largest minus smallest of the members' angles for each curve, in degrees. The level uses the larger of the two. `null` without a committee. |
+| `confidence.member_angles_deg` | `{upper: [...], lower: [...]}`: each member's angle for that curve, in the order of `members`; `0` means that member found no such curve. The reported `angle_deg` is the median. `null` without a committee. |
+| `confidence.members` | Names of the corner models that measured this image, default model first (`landmark_photo` first for a photo). `null` without a committee. |
+| `vertebrae` | T1..L5: `corners` in the order top-left, top-right, bottom-left, bottom-right; `score` is the detector's confidence for that vertebra. Always from the default (first) corner model, as are the review checks and the flag. |
 | `vertebrae[].tilt_superior_deg`, `vertebrae[].tilt_inferior_deg` | Signed tilt, in degrees (one decimal), of the vertebra's upper (top-left to top-right corner) and lower (bottom-left to bottom-right corner) endplate against the image horizontal, in the same pixel space as the corners. Range -90 to 90; positive when the image-right end of the endplate is lower in the image. See [Measuring between vertebrae you choose](#measuring-between-vertebrae-you-choose). |
 | `image` | Size of the image the coordinates refer to: the decoded upload, or the straightened film when `coordinate_space` is `"rectified"`. |
 | `timings_ms` | Server-side processing time; `inference` is the model time. |
-| `model` | Name of the corner model and number of augmented passes used. |
+| `model` | Name of the corner-model architecture and number of augmented passes used (by each committee member). |
 | `second_opinion` | Angles from method 2 (centreline) and `max_difference_deg` between the two methods over the upper and lower curve; `agrees` is `true` when it is at most 10 degrees. `null` if method 2 is disabled or did not load. |
 | `centerline` | Up to 60 points of method 2's spine centreline, top to bottom; `[]` if unavailable. |
 | `crop_box` | `[x0, y0, x1, y1]` of the crop method 1 ran on, or `null` when the whole image was used. |
@@ -223,7 +260,7 @@ points with `rectification.H_inv` (see [Phone photos](#phone-photos)).
 | `rectification` | Always present. `applied`: whether the image took the photo path. `mode`: the `photo` mode used. `H`: 3x3 matrix (row-major) from uploaded-image pixels to straightened-film pixels, including any quarter or half turn; `H_inv`: its inverse (straightened film to uploaded image). Apply as `[x', y', w'] = H [x, y, 1]`, point = `(x'/w', y'/w')`. `rectified_size`: `{width, height}` of the straightened film. `H`, `H_inv` and `rectified_size` are `null` when `applied` is `false`. |
 | `straightened` | Present only when `SPINECOBB_STRAIGHTEN=1`: `null`, or an object noting that the experimental straightening path produced the result. |
 
-The two base64 images make the response large (about 1.6 MB for the example above).
+The two base64 images make the response large (about 1.5 MB for the example above).
 
 Errors: JSON `{"detail": "<message for the user>", "request_id": "<id>"}`.
 
@@ -254,8 +291,13 @@ when `SPINECOBB_UI=0`.
   tilt of the vertebral endplates, then reports the largest curve with its apex in
   T1-T11 as `upper_curve` and the largest with its apex in T12-L5 as `lower_curve`.
   A curve of less than 5 degrees is not reported, so `null` means "no curve of at
-  least 5 degrees in that region", not "not measured". The reported numbers always
-  come from the vertebra-corner model (method 1).
+  least 5 degrees in that region", not "not measured". The reported numbers come
+  from the vertebra-corner models (method 1): each of the three committee members
+  measures the image on the same crop, and for each curve the service reports the
+  curve of the member whose angle is the median (a member that finds no such curve
+  counts as 0 degrees; if the median is 0 the curve is not reported). The
+  vertebrae, the review checks and the flag come from the first (default) member.
+  With `SPINECOBB_COMMITTEE=0` only the default model runs.
 - **Flagged for review.** `confidence.flagged` is set when any check fails. The
   checks cover: the number and order of the vertebrae found (17 expected),
   implausible spacing, width or height jumps, overlapping vertebrae or a gap that
@@ -290,6 +332,29 @@ when `SPINECOBB_UI=0`.
   degrees sets `agrees: false` and flags the result. Method 2 also chooses the crop
   that method 1 runs on (`crop_box`).
 
+### Confidence level
+
+`confidence.level` says how well the three corner models agree on the angles:
+the largest spread between their angles, on either curve
+(`confidence.model_spread_deg`).
+
+- **high**: spread at most 3.71 degrees. The models agree; where this level
+  occurred on the test sets, the results were nearly always right (both angles
+  within 10 degrees). Few results reach it, very few on real web images.
+- **medium**: spread above 3.71 and at most 8.53 degrees. The usual case on good
+  films; most results are right, some are not.
+- **low**: spread above 8.53 degrees. The models disagree; on phone photos and
+  small or heavily compressed images this is a real warning. On good films it
+  does not separate right from wrong results.
+- `null`: the committee is off (`SPINECOBB_COMMITTEE=0`) or only the default model
+  loaded.
+
+The level and the review flag are separate signals. The flag is raised by the
+plausibility checks and is cautious: on small web images it is raised on almost
+every result, so for those the level is the more useful signal. Neither signal
+makes a result safe to use unreviewed. The measured share and accuracy of each
+level per test set are in [REPORT.md](REPORT.md).
+
 ### Measuring between vertebrae you choose
 
 The reported end vertebrae are the most tilted ones on each side of a curve.
@@ -300,10 +365,15 @@ vertebra L is the angle between U's upper endplate and L's lower endplate:
 
     angle(U, L) = | tilt_superior_deg(U) - tilt_inferior_deg(L) |
 
-This is exactly how `upper_curve`, `lower_curve` and `all_curves` are computed;
-from the rounded tilts in the response the result can differ from the reported
-`angle_deg` by 0.1 degree. Example from a real response for a clean film, whose
-`upper_curve` runs from T6 to T11 with `angle_deg` 24.9:
+The tilts belong to the default (first) corner model, whose corners are in
+`vertebrae`. Each model computes its curves with this formula, so for the reported
+end vertebrae it gives the first value of `confidence.member_angles_deg` (to
+within 0.1 degree, from the rounded tilts). The reported `angle_deg` is the
+committee's median and can come from another member, so it can differ; with
+`SPINECOBB_COMMITTEE=0` the formula reproduces `angle_deg` itself. Example from a
+real response for a clean film: the default model measured the upper curve from
+T6 to T11 at 24.9 degrees (`member_angles_deg.upper[0]`; the committee reported
+23.4):
 
 | Vertebra | `tilt_superior_deg` | `tilt_inferior_deg` |
 |---|---|---|
@@ -312,7 +382,7 @@ from the rounded tilts in the response the result can differ from the reported
 | T11 | -12.7 | -13.5 |
 | T12 | -9.4 | -7.6 |
 
-- T6 to T11: |11.4 - (-13.5)| = 24.9 degrees (the reported curve).
+- T6 to T11: |11.4 - (-13.5)| = 24.9 degrees (the default model's curve).
 - T5 to T12: |8.6 - (-7.6)| = 16.2 degrees.
 
 `examples/angle_between.py` does this on a saved response:
@@ -333,8 +403,10 @@ screen) is handled before the measurement:
 2. It converts the film to grey and evens out the lighting: haze, reflections and
    uneven backlight are removed and small glare spots are filled in.
 3. The vertebra corners are found with the photo corner model
-   (`weights/landmark_photo.onnx`), which was trained with photo effects; the
-   centreline cross-check and the angles work as for any other image.
+   (`weights/landmark_photo.onnx`), which was trained with photo effects. It is
+   the first member of the photo committee, with `landmark_alt.onnx` and
+   `landmark.onnx`; the centreline cross-check and the angles work as for any
+   other image.
 
 All coordinates in the response, and the two returned images, then refer to the
 straightened film, not to the uploaded photo (`coordinate_space: "rectified"`).
@@ -405,6 +477,9 @@ Environment variables read by the service:
 | `SPINECOBB_RECTIFY` | `1` | Phone-photo handling (see [Phone photos](#phone-photos)). `0` treats every upload as a film unless a request asks for `photo=always`, and removes the `rectified` key (`rectification` stays). Grey images are not affected either way. |
 | `SPINECOBB_PHOTO_MODE` | `auto` | Default of the `photo` query parameter: `auto`, `always` or `never`. With `SPINECOBB_RECTIFY=0` and this unset, the default is `never`. An invalid value is logged at start-up and ignored. |
 | `SPINECOBB_PHOTO_GATE` | `1` | Review-flag thresholds for colour photos (grey images sent with `photo=always` always use the standard thresholds). `1`: thresholds tuned for photos (`spinecobb/photo_gate.json`; photos whose film edges were not found are always flagged). On simulated photos about 87% of the unflagged results were within 10 degrees (target 95%), so an unflagged photo result still needs a look. `0`: the standard thresholds, which did worse on the same photos (about 79%). Films always use the standard thresholds. |
+| `SPINECOBB_COMMITTEE` | `1` | `1`: three corner models measure each image and each reported angle is their median, with a confidence level. `0`: only the default corner model of each path runs (about a third of the time per image and less memory; `confidence.level` and the other committee fields are `null`). |
+| `SPINECOBB_COMMITTEE_WEIGHTS` | `weights/landmark_alt.onnx,weights/landmark_upstream.onnx` (Docker: the same under `/app/`) | Comma-separated paths of the extra committee members for films (the default model `SPINECOBB_WEIGHTS` is always the first member). `none` leaves only the default model. A missing or unreadable file is logged and skipped; `/api/health` lists it under `models.committee.missing`. |
+| `SPINECOBB_COMMITTEE_PHOTO_WEIGHTS` | `weights/landmark_alt.onnx,weights/landmark.onnx` (Docker: the same under `/app/`) | The same for photos (the photo model `SPINECOBB_PHOTO_WEIGHTS` is the first member). |
 | `SPINECOBB_UI` | `1` | `0` removes the web page (`/` and `/static/`); the API is unchanged. |
 | `SPINECOBB_LOG_LEVEL` | `INFO` | Python log level. |
 
@@ -413,15 +488,25 @@ else as on; empty means the default. Numeric values are read once at start-up.
 
 ## Resources and timing
 
-- One image takes about 13-15 seconds with 2 CPU threads in an ARM (Apple Silicon)
-  Linux container, with the default six augmented passes. `?tta=false` is faster
-  but drops the pass-agreement checks.
-- A phone photo takes about 6 seconds with 2 CPU threads (measured outside Docker,
-  on Apple Silicon).
-- Memory: about 465 MB for the container in the same set-up with two models
-  loaded; the photo model adds to this and the container has not been re-measured
-  with it.
-- An x86-64 server has not been measured yet. Measure on the target before sizing.
+Measured in the release's own container (`linux/arm64` image, built and run on an
+Apple Silicon Mac with Docker Desktop: 4 CPUs and 8 GB for Docker, the documented
+hardening flags, `SPINECOBB_THREADS=2`, default six augmented passes, one request
+at a time; two runs each, nearly identical):
+
+| Mode | Clean film (594x1616) | Phone photo (1948x2598) | Memory idle / after requests |
+|---|---|---|---|
+| Default (committee of three corner models) | 16.8 s | 17.6-17.9 s | 585 MiB / 897 MiB |
+| `SPINECOBB_COMMITTEE=0` (one corner model) | 5.7 s | 6.3 s | 380 MiB / 574 MiB |
+
+Memory is `docker stats` after start-up and after four requests.
+
+- Outside Docker on the same Mac (2 threads) the times were the same within a few
+  tenths of a second.
+- An x86-64 server has not been measured. The `linux/amd64` image builds and
+  starts (checked under emulation, health only). Measure on the target before
+  sizing.
+- `?tta=false` runs one pass per model instead of six; it is faster but drops the
+  pass-agreement checks.
 - Requests are queued inside the process (`SPINECOBB_MAX_CONCURRENCY`,
   `SPINECOBB_MAX_QUEUE`). To use more CPUs, raise `SPINECOBB_THREADS` first; more
   concurrency or more workers multiplies memory (each worker loads all the models).
@@ -443,7 +528,7 @@ else as on; empty means the default. Numeric values are read once at start-up.
 - **Container hardening:** runs as an unprivileged user (uid 10001); read-only root
   filesystem with a small `/tmp` tmpfs; all Linux capabilities dropped;
   `no-new-privileges`; Python files are byte-compiled at build time so nothing is
-  written at run time; the image contains the code and the three model files only
+  written at run time; the image contains the code and the five model files only
   (`.dockerignore` keeps tests, images and caches out of the build context).
 - **Browser side:** the page loads nothing from third parties; a
   Content-Security-Policy restricts it to its own origin; API docs pages are disabled.
@@ -464,6 +549,10 @@ needs no build step. Set `SPINECOBB_UI=0` to turn it off in production.
   level, so end-vertebra names should be checked.
 - Figures of several pictures are measured on the first picture only, and only
   when the pictures are separated by plain bands.
+- The three corner models were trained on similar material, so they can agree and
+  still be wrong; a high level is not a guarantee. If a member file is missing,
+  the service measures with the members it has, and a two-model committee gives a
+  less reliable level (see `/api/health`).
 - Severe curves tend to be under-measured; the experimental `SPINECOBB_STRAIGHTEN`
   path targets them and is off by default.
 - Phone photos are less accurate than films and are flagged more often. The photo
@@ -479,6 +568,6 @@ needs no build step. Set `SPINECOBB_UI=0` to turn it off in production.
 
 The code and the bundled model files in this repository are released under the
 MIT licence (see [LICENSE](LICENSE)). Third-party components keep their own
-licences: parts of the code and the two corner models are derived from another
+licences: parts of the code and the four corner models are derived from another
 MIT-licensed project, and the run-time dependencies have their own licences; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
