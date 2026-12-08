@@ -2,6 +2,42 @@
 
 All versions are research prototypes; none is cleared for clinical use.
 
+## v3.2 (2026-12-08)
+
+What changed:
+
+- **Per-curve confidence level.** New `confidence.curve_level` `{upper, lower}`.
+  `confidence.level` grades the whole image, so one disputed curve made both
+  curves `low`. The per-curve level is `high` exactly when `confidence.level` is
+  high; `medium` when that curve's own model spread is at most 8.53 degrees and
+  the other curve's at most 12; otherwise `low`. On the held-out test sets it
+  put 5 to 10 percentage points more curves at medium or high, with the share
+  of those within 10 degrees unchanged or at most 0.8 points lower.
+  `confidence.level` is unchanged.
+- **Large-curve rule off on the photo path by default.** On a user's real
+  photo-path images it helped as often as it hurt. Films keep it.
+  `SPINECOBB_SEVERE_RULE` now takes `0` (off), `1` (default: films on, photo
+  path off) or `all` (both paths).
+- **Large-curve hint.** New `confidence.large_curve_suspected` `{upper, lower}`:
+  the models disagree and the spine line shows a large curve, reported whether
+  or not the rule replaced the angle. `confidence.severe_rule` still means "the
+  rule replaced the angle".
+- `/api/health`: `models.committee.severe_rule` shows `mode` and whether the
+  rule is on per path; `levels_deg.curve_other_max` is the 12-degree limit.
+- The web page shows each curve's own level, the range of the three readings
+  when that curve is low, and "possibly a large curve" from the hint.
+
+What to re-test:
+
+- If your app shows the angle only at medium or high: switch it from
+  `confidence.level` to `confidence.curve_level[curve]` and check that the
+  angles it now shows (more of them than before) are right as often as before,
+  especially on small, low-quality images.
+- Photo-path results where v3.1's rule had replaced the angle: v3.2 reports
+  the photo model's angle there (`member_angles_deg[...][0]`); where
+  `large_curve_suspected` is true, compare with your labels.
+- Films: unchanged (same angles, same rule).
+
 ## v3.1 (2026-12-08)
 
 What changed:

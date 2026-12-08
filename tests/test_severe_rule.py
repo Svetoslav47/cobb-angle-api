@@ -1,7 +1,8 @@
 """v3.1: the angle source per path, the large-curve rule (highest member
 reported when the members disagree widely and the centreline shows a large
 curve), their switches and the response fields that say where each reported
-curve comes from."""
+curve comes from; v3.2: per-curve level, the large-curve hint and
+the photo-path default of the rule."""
 import json
 
 import numpy as np
@@ -66,10 +67,13 @@ def test_packaged_thresholds_and_photo_setting():
     r = C.load_severe_rule()
     assert r["enabled"] is True
     assert r["standard"]["min_spread_deg"] == 5.0 and r["standard"]["min_centreline_deg"] == 45.0
-    assert r["photo"]["enabled"] is True and r["photo"]["min_centreline_deg"] == 50.0
-    # centreline 47 deg: fires on the standard path, not on the photo path
+    # v3.2: off by default on the photo path; its thresholds stay for the hint
+    assert r["photo"]["enabled"] is False and r["photo"]["min_centreline_deg"] == 50.0
     assert C.severe_pick([30.0, 70.0, 31.0], 47.0, r["standard"]) == 1
-    assert C.severe_pick([30.0, 70.0, 31.0], 47.0, r["photo"]) is None
+    assert C.severe_pick([30.0, 70.0, 31.0], 80.0, r["photo"]) is None
+    on = dict(r["photo"], enabled=True)
+    # centreline 47 deg: fires on the standard path, not with the photo thresholds
+    assert C.severe_pick([30.0, 70.0, 31.0], 47.0, on) is None and C.severe_pick([30.0, 70.0, 31.0], 50.0, on) == 1
 
 
 def test_missing_block_means_off(tmp_path):
@@ -170,7 +174,7 @@ def test_committee_off_never_applies():
 
 
 def test_fuse_uses_photo_thresholds_on_photo_path():
-    p = _pipe(None)
+    p = _pipe(None, severe_rule="all")
     singles = [P.CobbPipeline(detector=_Det(t, n), use_centerline=False, tta=False, rectify=False).measure(IMG).cobb
                for t, n in ((10, "a"), (14, "b"), (40, "c"))]
     centre = type("Cl", (), {"upper": type("U", (), {"angle_deg": 47.0})(), "lower": None})()
@@ -189,7 +193,7 @@ def test_health_shows_rule_and_thresholds():
         sr = cl.get("/api/health").json()["models"]["committee"]["severe_rule"]
     assert sr["enabled"] is True
     assert sr["standard"] == {"enabled": True, "min_spread_deg": 5.0, "min_centreline_deg": 45.0}
-    assert sr["photo"]["min_centreline_deg"] == 50.0
+    assert sr["photo"]["min_centreline_deg"] == 50.0 and sr["photo"]["enabled"] is False and sr["mode"] == "default"
 
 
 def test_env_switch_in_api(monkeypatch):
@@ -339,3 +343,83 @@ def test_angle_source_env_in_api(monkeypatch):
     monkeypatch.setenv("SPINECOBB_ANGLE_SOURCE", "bogus")
     A._build_real_pipeline(Stub)
     assert seen["src"] is None                      # invalid: logged and ignored
+
+
+
+# ---------------------------------------------------------------- v3.2: per-curve level, hint, photo default
+def test_curve_level_definition():
+    L = P.curve_level
+    assert L(2.0, 3.0) == "high"                       # both curves within the high threshold
+    assert L(2.0, 6.0) == "medium"                     # the other curve is medium: this one is medium
+    assert L(2.0, 12.0) == "medium" and L(2.0, 12.5) == "low"   # other curve badly disputed
+    assert L(9.0, 9.0) == "low" and L(8.0, 8.0) == "medium"
+    assert L(15.0, 15.0) == "low"                      # the disputed curve itself
+    assert L(None, 3.0) is None
+
+
+def test_pipeline_curve_level_and_level_unchanged():
+    p = _pipe(_Centre(upper=20.0))
+    c = p.to_json(p.measure(IMG))["confidence"]
+    img = max(c["model_spread_deg"].values())
+    assert c["level"] == P.committee_level(img)        # image level exactly as before
+    for s in ("upper", "lower"):
+        if c["member_angles_deg"][s] and max(c["member_angles_deg"][s]) > 0:
+            assert c["curve_level"][s] == P.curve_level(c["model_spread_deg"][s], img) or \
+                abs(c["model_spread_deg"][s] - P.COMMITTEE_LOW_DEG) < 0.06
+
+
+def test_hint_reported_even_when_rule_does_not_replace():
+    ups = _single_uppers()
+    for kw in ({"severe_rule": False}, {}):
+        p = _pipe(_Centre(upper=80.0), angle_source="primary", **kw)
+        js = p.to_json(p.measure(IMG))
+        c = js["confidence"]
+        assert c["large_curve_suspected"]["upper"] is True
+        if kw:   # rule off: the primary's angle stays, only the hint says "large curve"
+            assert c["severe_rule"]["upper"] is False and js["upper_curve"]["angle_deg"] == round(ups[0], 1)
+        else:
+            assert c["severe_rule"]["upper"] is True and js["upper_curve"]["angle_deg"] == round(max(ups), 1)
+    c = _pipe(_Centre(upper=20.0)).to_json(_pipe(_Centre(upper=20.0)).measure(IMG))["confidence"]
+    assert c["large_curve_suspected"]["upper"] is False
+
+
+def test_photo_path_rule_off_by_default_hint_on_all_forces():
+    singles = [P.CobbPipeline(detector=_Det(t, n), use_centerline=False, tta=False, rectify=False).measure(IMG).cobb
+               for t, n in ((10, "a"), (14, "b"), (40, "c"))]
+    centre = type("Cl", (), {"upper": type("U", (), {"angle_deg": 80.0})(), "lower": None})()
+    for mode, fires in ((None, False), ("all", True), (False, False)):
+        p = _pipe(None) if mode is None else _pipe(None, severe_rule=mode)
+        _, info = p._committee_fuse(singles[0], singles[1:], ["a", "b", "c"], centre=centre, photo=True,
+                                    source="primary")
+        assert info["upper"]["severe_rule"] is fires
+        assert info["upper"]["large_curve_suspected"] is True
+        assert info["upper"]["from"] == ("c" if fires else "a")
+    # films: on by default
+    _, info = _pipe(None)._committee_fuse(singles[0], singles[1:], ["a", "b", "c"], centre=centre, photo=False)
+    assert info["upper"]["severe_rule"] is True
+
+
+def test_severe_rule_env_all(monkeypatch):
+    from api import app as A
+
+    seen = {}
+
+    class Stub:
+        def __init__(self, detector=None, tta=True, use_centerline=True, crop=True, committee=None,
+                     severe_rule=None, angle_source=None):
+            seen["sr"] = severe_rule
+            self._detector, self.use_centerline, self.crop, self.committee = detector, False, crop, False
+
+    for var in ("SPINECOBB_SEVERE_RULE", "SPINECOBB_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    for v, want in (("all", "all"), ("ALL", "all"), ("0", False), ("1", True), ("", True)):
+        monkeypatch.setenv("SPINECOBB_SEVERE_RULE", v)
+        A._build_real_pipeline(Stub)
+        assert seen["sr"] == want
+
+
+def test_health_reports_mode_and_curve_threshold():
+    p = _pipe(None, severe_rule="all")
+    st = p.committee_status()
+    assert st["severe_rule"]["mode"] == "all" and st["severe_rule"]["photo"]["enabled"] is True
+    assert st["levels_deg"]["curve_other_max"] == 12.0

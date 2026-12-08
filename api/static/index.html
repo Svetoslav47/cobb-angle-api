@@ -636,14 +636,21 @@ if (typeof module !== "undefined" && module.exports) { module.exports = CobbMath
     return '<div class="second" title="Independent measurement from the spine centreline; for comparison only">Second method: ' + txt + "</div>";
   }
 
-  // Committee of corner models: the range of their readings when they disagree
-  // (level "low"), and a mark when the large-curve rule reported the highest one.
+  // Committee of corner models (v3.2): this curve's own confidence level, the
+  // range of the three readings when that level is low, a mark when the
+  // large-curve rule reported the highest reading, and a hint when the models
+  // disagree and the spine line suggests a large curve.
   function modelsHtml(key) {
-    var cf = S.p.confidence || {}, ma = (cf.member_angles_deg || {})[key], sr = (cf.severe_rule || {})[key];
-    if (!ma || !ma.length || (cf.level !== "low" && !sr)) return "";
-    var txt = "Models read " + fmtAngle(Math.min.apply(null, ma)) + "–" + fmtAngle(Math.max.apply(null, ma)) + "°";
+    var cf = S.p.confidence || {}, ma = (cf.member_angles_deg || {})[key];
+    var lv = (cf.curve_level || {})[key] || cf.level, sr = (cf.severe_rule || {})[key];
+    var big = (cf.large_curve_suspected || {})[key];
+    if (!lv) return "";
+    var txt = "Confidence for this curve: " + lv;
+    if (ma && ma.length && (lv === "low" || sr))
+      txt += " · models read " + fmtAngle(Math.min.apply(null, ma)) + "–" + fmtAngle(Math.max.apply(null, ma)) + "°";
     if (sr) txt += " · highest reading reported (large curve suspected)";
-    return '<div class="second" title="Readings of the three corner models">' + esc(txt) + "</div>";
+    else if (big) txt += " · possibly a large curve";
+    return '<div class="second" title="How well the three corner models agree on this curve">' + esc(txt) + "</div>";
   }
 
   function curveDiffs() {

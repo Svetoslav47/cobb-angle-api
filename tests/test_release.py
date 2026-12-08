@@ -73,3 +73,6 @@ def test_real_pipeline_on_synthetic_image():
     # v3.1: films report the committee median by default and say so
     assert payload["reported_curves"]["angle_source"] == "committee"
     assert set(payload["reported_curves"]["from_other_model"]) == {"upper", "lower"}
+    # v3.2: per-curve level and the large-curve hint
+    assert set(payload["confidence"]["curve_level"]) == {"upper", "lower"}
+    assert set(payload["confidence"]["large_curve_suspected"]) == {"upper", "lower"}

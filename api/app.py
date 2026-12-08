@@ -219,7 +219,9 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
     SPINECOBB_ANGLE_SOURCE=primary|committee sets the source of the reported
     angle on both paths (default per path in spinecobb/committee.json: films
     committee, photos primary); the ``angle_source`` query parameter overrides
-    it per request. SPINECOBB_SEVERE_RULE=0 turns off the large-curve rule.
+    it per request. SPINECOBB_SEVERE_RULE: 0 = large-curve rule off, 1 or unset
+    = the per-path flags in spinecobb/committee.json (films on, photo path off),
+    all = on for both paths.
 
     If the centreline model cannot be loaded the service still measures with
     the landmark model alone (no crop, no cross-check); /api/health shows it.
@@ -264,7 +266,8 @@ def _build_real_pipeline(CobbPipeline: Any) -> Any:
         if "severe_rule" in inspect.signature(CobbPipeline).parameters:
             from spinecobb.pipeline import DEFAULT_SEVERE_RULE
 
-            kw["severe_rule"] = _env_flag("SPINECOBB_SEVERE_RULE", DEFAULT_SEVERE_RULE)
+            sr = os.environ.get("SPINECOBB_SEVERE_RULE", "").strip().lower()
+            kw["severe_rule"] = "all" if sr == "all" else _env_flag("SPINECOBB_SEVERE_RULE", DEFAULT_SEVERE_RULE)
         asrc = os.environ.get("SPINECOBB_ANGLE_SOURCE", "").strip().lower()
         if asrc and "angle_source" in inspect.signature(CobbPipeline).parameters:
             if asrc in ANGLE_SOURCES:

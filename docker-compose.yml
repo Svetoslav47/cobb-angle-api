@@ -33,7 +33,8 @@ services:
       # the time per image and less memory; no confidence level).
       SPINECOBB_COMMITTEE: "1"
       # Large curves: report the highest of the three readings when they disagree
-      # and the spine line shows a large curve ("0" = off; see README).
+      # and the spine line shows a large curve. "1" = films on, photo path off
+      # (default); "0" = off; "all" = on for both paths (see README).
       SPINECOBB_SEVERE_RULE: "1"
       # Reported angle: unset = films "committee" (middle of three), photos
       # "primary" (the photo model). Set "primary" or "committee" for both paths.

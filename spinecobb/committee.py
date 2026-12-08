@@ -1,9 +1,10 @@
-"""Committee settings (v3.1): the source of the reported angle per path and the
+"""Committee settings (v3.1, v3.2): the source of the reported angle per path and the
 large-curve rule. Settings live in spinecobb/committee.json.
 
 - angle source: "committee" reports, per curve, the member with the median
   angle; "primary" reports the path's default model (as with the committee off).
-- large-curve rule: when the members' angles for a curve spread by more than
+- large-curve rule (films on, photo path off by default since v3.2): when the
+  members' angles for a curve spread by more than
   ``min_spread_deg`` and the spine-centreline second opinion for that curve is
   at least ``min_centreline_deg``, the highest member's curve is reported
   instead of the angle source's choice (most models read large curves too low).
@@ -57,6 +58,22 @@ def load_severe_rule(path: Any = None) -> Dict[str, Any]:
     return {"enabled": std["enabled"], "standard": std, "photo": ph}
 
 
+def severe_trigger(angles: Any, centreline_deg: Optional[float], rule: Optional[Dict[str, Any]]) -> bool:
+    """The large-curve condition for one curve, whether or not the rule is
+    enabled (confidence.large_curve_suspected): the members' angles spread by
+    MORE than ``min_spread_deg`` and the centreline angle is AT LEAST
+    ``min_centreline_deg``."""
+    if not rule:
+        return False
+    a = np.asarray(angles, dtype=np.float64).reshape(-1)
+    if a.size < 2 or centreline_deg is None:
+        return False
+    c = float(centreline_deg)
+    if not np.isfinite(c) or not np.all(np.isfinite(a)):
+        return False
+    return float(a.max() - a.min()) > float(rule["min_spread_deg"]) and c >= float(rule["min_centreline_deg"])
+
+
 def severe_pick(angles: Any, centreline_deg: Optional[float], rule: Optional[Dict[str, Any]]) -> Optional[int]:
     """Index of the member to report instead of the angle source's choice, or
     None. Fires when the members' angles (a member without the curve counts as
@@ -64,12 +81,6 @@ def severe_pick(angles: Any, centreline_deg: Optional[float], rule: Optional[Dic
     curve is AT LEAST ``min_centreline_deg``; a missing centreline angle never fires."""
     if not rule or not rule.get("enabled"):
         return None
-    a = np.asarray(angles, dtype=np.float64).reshape(-1)
-    if a.size < 2 or centreline_deg is None:
-        return None
-    c = float(centreline_deg)
-    if not np.isfinite(c) or not np.all(np.isfinite(a)):
-        return None
-    if float(a.max() - a.min()) > float(rule["min_spread_deg"]) and c >= float(rule["min_centreline_deg"]):
-        return int(np.argmax(a))
+    if severe_trigger(angles, centreline_deg, rule):
+        return int(np.argmax(np.asarray(angles, dtype=np.float64).reshape(-1)))
     return None
