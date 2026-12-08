@@ -54,7 +54,9 @@ Measured on 216 simulated photos that played no part in tuning. We have not yet 
 
 - **Photos are clearly less accurate than clean films.** Well-framed photos with little tilt and glare do much better than the rest.
 - **Review flag on photos:** 75% of photo results are flagged. Of the unflagged ones, 87% were within 10°, so an unflagged photo result still needs a look. Making the flag more selective is the next piece of work.
-- **Small or heavily compressed images:** `photo=always` sends every image through the photo path. An outside test on small, web-quality X-ray images found this helped. On high-resolution films the standard path is more accurate, so it is not the default.
+- **Small or heavily compressed images:** `photo=always` sends every image through the photo path. On 40 labelled test films shrunk and compressed to web quality, 92% of curves were within 10° this way (91% on the standard path), and 4 of 5 curves of 60° or more were within 10° (none on the standard path). On high-resolution films the standard path remains more accurate, so it is not the default.
+- **Figures with several pictures:** the first picture is measured and the result says so.
+- **Partly visible spines:** the flag reasons say when the spine runs off an edge of the image.
 - **Send the original colour photo.** A photo converted to grey before upload is treated as a clean X-ray and skips this path.
 - **For a good photo:** fill the frame with the film, hold the phone parallel to it, and avoid reflections.
 - A photo takes about 6 seconds on 2 CPU threads.

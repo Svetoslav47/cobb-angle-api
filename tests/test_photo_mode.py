@@ -180,3 +180,52 @@ def test_api_photo_mode_env(monkeypatch):
     monkeypatch.setenv("SPINECOBB_PHOTO_MODE", "bogus")
     A._build_real_pipeline(Stub)
     assert seen["photo_mode"] is None
+
+
+def test_grey_film_under_always_is_not_flagged_for_a_missing_outline(monkeypatch):
+    """A grey upload forced through the photo path has no film outline (its frame
+    is the film): that alone must not flag it, nor add the outline reason."""
+    import spinecobb.pipeline as pmod
+
+    p, _ = _pipe()
+    if p.photo_config is None or not getattr(p.photo_config, "flag_without_outline", False):
+        pytest.skip("photo gate without the outline rule")
+    outline_reason = "edges of the film were not found"
+    res = p.measure(_film(), photo_mode="always")
+    assert res.rectify["applied"] and res.rectify["chroma"] <= 1.0
+    assert not any(outline_reason in r for r in res.confidence.reasons)
+    assert res.confidence.details.get("grey_frame") == 1.0
+    # the old behaviour, behind the option
+    monkeypatch.setattr(pmod, "GREY_FRAME_NO_OUTLINE_FLAG", False)
+    monkeypatch.setattr(pmod, "GREY_FRAME_STANDARD_GATE", False)
+    res2 = p.measure(_film(), photo_mode="always")
+    assert res2.confidence.flagged and any(outline_reason in r for r in res2.confidence.reasons)
+    # a colour photo whose outline is not found keeps the rule
+    monkeypatch.setattr(pmod, "GREY_FRAME_NO_OUTLINE_FLAG", True)
+    monkeypatch.setattr(pmod, "GREY_FRAME_STANDARD_GATE", True)
+    col = cv2.cvtColor(_film(), cv2.COLOR_GRAY2BGR)
+    col[..., 0] = np.clip(col[..., 0].astype(int) + 12, 0, 255)
+    res3 = p.measure(col, photo_mode="always")
+    if res3.rectify.get("applied") and not res3.rectify.get("quad_found"):
+        assert res3.confidence.flagged and any(outline_reason in r for r in res3.confidence.reasons)
+
+
+def test_grey_frame_judged_with_ordinary_thresholds(monkeypatch):
+    import spinecobb.pipeline as pmod
+
+    p, _ = _pipe()
+    if p.photo_config is None:
+        pytest.skip("no photo gate")
+    seen = []
+    real = pmod.assess
+
+    def spy(*a, **kw):
+        seen.append(a[5])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(pmod, "assess", spy)
+    p.measure(_film(), photo_mode="always")
+    assert seen[-1] is p.config
+    monkeypatch.setattr(pmod, "GREY_FRAME_STANDARD_GATE", False)
+    p.measure(_film(), photo_mode="always")
+    assert seen[-1] is p.photo_config

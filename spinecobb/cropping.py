@@ -182,6 +182,35 @@ def target_box(g: Dict[str, float], fr: CropFraming) -> Box:
     return bx0, by0, bx1, by1
 
 
+PARTIAL_EDGE_FRAC = 0.05   # the spine line ends this close to the image top / bottom: it runs off the image
+
+
+def partial_spine_reason(decision: Optional["CropDecision"], framing: Optional[CropFraming] = None) -> str:
+    """Plain-language review reason when only part of the spine seems to be in
+    the image ('' otherwise): the second method's spine line is too short for
+    the width of the spine (fewer vertebrae than T1..L5 in view, e.g. a lumbar
+    film or a close-up), and says which image edge it runs off, if any."""
+    if decision is None or not decision.fallback:
+        return ""
+    g = decision.geometry or {}
+    fr = framing or CropFraming()
+    lw = g.get("length_to_width", float("nan"))
+    if not (isinstance(lw, float) and math.isfinite(lw) and lw < fr.min_length_to_width):
+        return ""
+    h = float(g.get("image_h", 0.0))
+    top, bottom = float(g.get("top", float("nan"))), float(g.get("bottom", float("nan")))
+    edges = []
+    if h > 0 and math.isfinite(top) and top <= PARTIAL_EDGE_FRAC * h:
+        edges.append("top")
+    if h > 0 and math.isfinite(bottom) and bottom >= (1.0 - PARTIAL_EDGE_FRAC) * h:
+        edges.append("bottom")
+    if edges:
+        return ("only part of the spine is visible: it runs off the %s edge%s of the image, so a curve "
+                "may be missing or its vertebrae misnamed" % (" and ".join(edges), "s" if len(edges) > 1 else ""))
+    return ("the spine could be traced over a short stretch only; part of it may be hidden or outside the "
+            "image, so a curve may be missing or its vertebrae misnamed")
+
+
 def plan_crop(cl: Any, prob: Optional[np.ndarray], image_hw: Tuple[int, int],
               framing: Optional[CropFraming] = None) -> CropDecision:
     fr = framing or CropFraming.load()

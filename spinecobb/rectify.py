@@ -56,6 +56,13 @@ QUAD_FALLBACK = True
 # No outline at all: full photometric clean-up anyway (default: global stretch only).
 NOFOUND_CLEAN = False
 PHOTO_CHROMA = 1.0       # mean |chroma| (grey levels); at or below it the input is grey and left untouched
+# A grey image forced through the photo path (photo mode "always"): a digital
+# film or a web copy of one, not a photo of a film. On real web images
+# the outline finder took a strip of the torso (collimation / body edges) for
+# a film and cut the spine to a narrow band; levelling the spine axis rotated
+# the film by up to 15 degrees and smeared the borders.
+FORCED_GREY_NO_OUTLINE = True    # no film outline is accepted
+FORCED_GREY_NO_DESKEW = True     # the spine axis is not levelled
 
 
 @dataclass
@@ -530,6 +537,10 @@ def rectify_photo(image: np.ndarray, orient: Any = None, force: bool = False,
         # all around counts (a digital film's own collimation edges do not)
         info["quad_rejected"] = "grey image without a film fully inside the frame"
         quad = None
+    forced_grey = bool(force) and chroma <= PHOTO_CHROMA
+    if quad is not None and forced_grey and FORCED_GREY_NO_OUTLINE:
+        info["quad_rejected"] = "grey image forced through the photo path"
+        quad = None
     is_photo = force or quad is not None or chroma > PHOTO_CHROMA
     info["is_photo"] = bool(is_photo)
     if not is_photo:
@@ -594,7 +605,7 @@ def rectify_photo(image: np.ndarray, orient: Any = None, force: bool = False,
         out = np.ascontiguousarray(np.rot90(out, k))
         H = R @ H
     info["quarter_turns"] = int(k)
-    if quad is None and orient is not None:
+    if quad is None and orient is not None and not (forced_grey and FORCED_GREY_NO_DESKEW):
         # no film outline: level the spine axis (chord of the centreline)
         try:
             cl = orient.predict(out)

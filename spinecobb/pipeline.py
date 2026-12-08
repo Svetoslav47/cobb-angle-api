@@ -94,6 +94,90 @@ DEFAULT_PHOTO_GATE = True
 PHOTO_GATE_PATH = Path(__file__).resolve().parent / "photo_gate.json"
 
 
+# Only part of the spine in view (the second method's spine line is too short
+# for the spine's width: lumbar films, close-ups, collages): the result is
+# flagged and the first reason says so, naming the image edge the spine runs off.
+PARTIAL_SPINE_REASON = True
+# A grey upload under photo=always has no film outline (its frame is the film);
+# the missing outline does not flag it by itself. Mode "auto" never rectifies a
+# grey image without an outline, so it is unaffected.
+GREY_FRAME_NO_OUTLINE_FLAG = True
+# A grey figure of several pictures side by side or stacked, split by plain
+# white / black bands (before / after, in / out of brace): only the first
+# picture (left-most, then top-most; spinecobb.webprep) is measured, coordinates
+# are mapped back to the upload and a review reason says so.
+WEB_PANEL_SPLIT = True
+# A grey upload rectified without a film outline (photo=always) is judged with
+# the ordinary review thresholds instead of the photo thresholds
+# (spinecobb/photo_gate.json).
+GREY_FRAME_STANDARD_GATE = True
+
+
+def _photo_chroma() -> float:
+    from .rectify import PHOTO_CHROMA
+    return float(PHOTO_CHROMA)
+
+
+def _shift_pts(a: Any, dx: float, dy: float) -> np.ndarray:
+    p = np.array(a, dtype=np.float32, copy=True)
+    if p.size:
+        p[..., 0] += dx
+        p[..., 1] += dy
+    return p
+
+
+def _panel_to_upload(res: "MeasureResult", box: Tuple[int, int, int, int], hw: Tuple[int, int],
+                     n_panels: int) -> "MeasureResult":
+    """A result measured on panel ``box`` of the upload, moved back to upload pixels
+    (or, when the panel was rectified as a photo, with the panel offset folded into H)."""
+    import dataclasses
+    x0, y0 = float(box[0]), float(box[1])
+    rect = dict(res.rectify or {})
+    T = np.array([[1.0, 0.0, -x0], [0.0, 1.0, -y0], [0.0, 0.0, 1.0]])
+    if rect.get("applied"):
+        rect["H"] = (np.asarray(rect["H"], np.float64) @ T).tolist()
+    else:
+        def mv_lm(r: LandmarkResult) -> LandmarkResult:
+            return dataclasses.replace(r, landmarks=_shift_pts(r.landmarks, x0, y0))
+
+        def mv_line(ln: Any) -> Any:
+            return tuple((float(p[0]) + x0, float(p[1]) + y0) for p in ln)
+
+        def mv_curve(c: Optional[Curve]) -> Optional[Curve]:
+            if c is None:
+                return None
+            return dataclasses.replace(c, upper_line=mv_line(c.upper_line), lower_line=mv_line(c.lower_line))
+
+        cobb = res.cobb
+        curves = [mv_curve(c) for c in cobb.curves]
+        pick = {id(c): n for c, n in zip(cobb.curves, curves)}
+        cobb = dataclasses.replace(cobb, curves=curves,
+                                   upper=pick.get(id(cobb.upper), mv_curve(cobb.upper)),
+                                   lower=pick.get(id(cobb.lower), mv_curve(cobb.lower)))
+        cl = res.centerline
+        if cl is not None and getattr(cl, "points", None) is not None:
+            try:
+                cl = dataclasses.replace(cl, points=_shift_pts(cl.points, x0, y0))
+            except TypeError:
+                pass
+        cb = res.crop_box
+        if cb is not None:
+            cb = (int(cb[0] + x0), int(cb[1] + y0), int(cb[2] + x0), int(cb[3] + y0))
+        res = dataclasses.replace(res, cobb=cobb, landmarks=mv_lm(res.landmarks),
+                                  passes=[mv_lm(p) for p in res.passes], centerline=cl, crop_box=cb,
+                                  image_shape=(int(hw[0]), int(hw[1])))
+    rect["panel"] = {"box": [int(v) for v in box], "panels": int(n_panels)}
+    conf = res.confidence
+    why = ("the image holds %d pictures side by side or stacked; only the first (left / top) one was "
+           "measured" % n_panels)
+    conf.reasons.insert(0, why)
+    if not conf.flagged:
+        conf.flagged = True
+        conf.score = float(min(conf.score, 0.49))
+    conf.details["panels"] = float(n_panels)
+    return dataclasses.replace(res, rectify=rect, confidence=conf)
+
+
 def load_photo_config(path: Any = None) -> Optional[ConfidenceConfig]:
     import dataclasses
     import json
@@ -475,16 +559,32 @@ class CobbPipeline:
     def measure(self, image: np.ndarray, photo_mode: Optional[str] = None) -> MeasureResult:
         if image is None or not isinstance(image, np.ndarray) or image.ndim not in (2, 3) or image.size == 0:
             raise ValueError("image must be a non-empty (H,W) or (H,W,C) numpy array")
+        if WEB_PANEL_SPLIT:
+            from .webprep import find_panel
+            try:
+                found = find_panel(image if image.dtype == np.uint8 else
+                                   cv2.normalize(image.astype(np.float32), None, 0, 255,
+                                                 cv2.NORM_MINMAX).astype(np.uint8))
+            except Exception:
+                found = None
+            if found is not None:
+                (x0, y0, x1, y1), pinfo = found
+                res = self._measure_one(np.ascontiguousarray(image[y0:y1, x0:x1]), photo_mode)
+                return _panel_to_upload(res, (x0, y0, x1, y1), image.shape[:2], int(pinfo.get("panels", 2)))
+        return self._measure_one(image, photo_mode)
+
+    def _measure_one(self, image: np.ndarray, photo_mode: Optional[str] = None) -> MeasureResult:
         t_start = time.perf_counter()
         if image.dtype != np.uint8:   # contract is uint8; be lenient with 16-bit / float input
             image = cv2.normalize(image.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
         mode = self.photo_mode if photo_mode is None else check_photo_mode(photo_mode)
         rect: Dict[str, Any] = {"mode": mode, "applied": False}
         rect_ms = 0.0
+        force = mode == "always"
         if mode != "never":
             from .rectify import rectify_photo
             t0 = time.perf_counter()
-            rr = rectify_photo(image, orient=self.centerline, force=(mode == "always"))
+            rr = rectify_photo(image, orient=self.centerline, force=force)
             rect_ms = (time.perf_counter() - t0) * 1000.0
             # H: uploaded-image pixels -> rectified-film pixels, including any
             # quarter / half turn and deskew
@@ -500,8 +600,8 @@ class CobbPipeline:
         if est is not None:
             t0 = time.perf_counter()
             cl = est.predict(image)
-            cl_ms = (time.perf_counter() - t0) * 1000.0
             prob = getattr(est, "last_prob", None)
+            cl_ms = (time.perf_counter() - t0) * 1000.0
 
         # 2. crop box
         decision: Optional[CropDecision] = None
@@ -532,6 +632,12 @@ class CobbPipeline:
         # 4. confidence (with the cross-check when method 2 ran)
         t0 = time.perf_counter()
         cfg = self.photo_config if (rect.get("applied") and self.photo_config is not None) else self.config
+        if GREY_FRAME_STANDARD_GATE and rect.get("applied") \
+                and not (rect.get("quad_found") and not rect.get("quad_rejected")) \
+                and float(rect.get("chroma", 99.0)) <= _photo_chroma():
+            # a grey film forced through the photo path is not a photo: judge it
+            # with the ordinary review thresholds
+            cfg = self.config
         conf = assess(fused, passes, cobb, pass_cobbs, (h, w), cfg,
                       second=second, level_meta=fused.meta)
         if st.get("applied"):
@@ -539,11 +645,30 @@ class CobbPipeline:
         if rect.get("applied"):
             outline = bool(rect.get("quad_found")) and not rect.get("quad_rejected")
             conf.details["photo_outline_found"] = 1.0 if outline else 0.0
-            if not outline and getattr(cfg, "flag_without_outline", False) and not conf.flagged:
+            # a grey upload forced through the photo path (photo=always) is a
+            # digital film or a scan: its frame is the film, so there is no
+            # outline to find and no perspective to correct -- not a reason to flag
+            from .rectify import PHOTO_CHROMA
+            grey_frame = (not outline and GREY_FRAME_NO_OUTLINE_FLAG
+                          and float(rect.get("chroma", 99.0)) <= PHOTO_CHROMA)
+            if grey_frame:
+                conf.details["grey_frame"] = 1.0
+            need = not outline and not grey_frame and getattr(cfg, "flag_without_outline", False)
+            if need and not conf.flagged:
                 conf.flagged = True
                 conf.score = min(conf.score, cfg.flagged_score_cap)
-            if not outline and getattr(cfg, "flag_without_outline", False):
+            if need:
                 conf.reasons.append("photo: the edges of the film were not found, so perspective could not be corrected")
+        if PARTIAL_SPINE_REASON and decision is not None and conf.details.get("n_vertebrae", 0) > 0:
+            from .cropping import partial_spine_reason
+            why = partial_spine_reason(decision, self.framing)
+            if why:
+                conf.details["partial_spine"] = 1.0
+                if why not in conf.reasons:
+                    conf.reasons.insert(0, why)   # first: the overlay banner shows it
+                if not conf.flagged:
+                    conf.flagged = True
+                    conf.score = float(min(conf.score, cfg.flagged_score_cap))
         xc = crosscheck_details(cobb, second) if est is not None else {}
         conf_ms = (time.perf_counter() - t0) * 1000.0
         geom_ms = max(0.0, infer_total_ms - infer_ms)

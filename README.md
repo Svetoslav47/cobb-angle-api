@@ -120,10 +120,11 @@ Request:
 - Query parameter `photo` (`auto`, `always` or `never`; default
   `SPINECOBB_PHOTO_MODE`, which defaults to `auto`): which uploads take the
   [phone-photo path](#phone-photos). `auto` decides from the colour of the image;
-  `always` sends every image through it, grey films included (film finding,
-  straightening and lighting correction, the photo corner model and the photo
-  review thresholds); `never` measures every image as a film. Any other value
-  is a 422.
+  `always` sends every image through it, grey films included (for a grey image:
+  lighting correction and the photo corner model, but no film-edge search, no
+  levelling and the ordinary review thresholds; see
+  [Phone photos](#phone-photos)); `never` measures every image as a film. Any
+  other value is a 422.
 
 ```sh
 curl -sS -F "file=@xray.jpg" http://127.0.0.1:8000/api/measure
@@ -262,6 +263,23 @@ when `SPINECOBB_UI=0`.
   example `"the two measurement methods disagree by 14 degrees on the lower curve"`
   or `"found 16 vertebrae, expected 17"`. An unflagged result is not a validated
   one; it only passed these checks.
+- **Only part of the spine visible.** When the spine traced by method 2 is too
+  short for its width (a lumbar-only film, a close-up, a cut-off image), the
+  result is flagged and the first reason says so, naming the image edge the spine
+  runs off, for example `"only part of the spine is visible: it runs off the top
+  edge of the image, so a curve may be missing or its vertebrae misnamed"`. If it
+  does not reach an edge, the reason says the spine could be traced over a short
+  stretch only.
+- **Figures of several pictures.** A grey image made of several pictures side by
+  side or stacked, separated by plain white or black bands (before / after, in and
+  out of a brace, an X-ray next to an MRI), is measured on its first picture only
+  (left-most, then top-most). The result is flagged and the first reason says so,
+  for example `"the image holds 2 pictures side by side or stacked; only the first
+  (left / top) one was measured"`. Coordinates still refer to the uploaded figure
+  (`coordinate_space: "uploaded"`), so they line up with the first picture in it;
+  with `photo=always` they refer to the straightened first picture and
+  `rectification.H` includes its offset in the figure. There is no separate
+  response field for this case.
 - **Second-method cross-check.** Method 2 traces the spine's centreline with a
   separate model and measures the curves from its bends. Its angle definition
   differs from the endplate-based Cobb angle, so the two typically differ by a few
@@ -318,13 +336,14 @@ a film, without the film finder or the photo model (unless sent with
 `photo=always` sends every image through this path, grey films included. It can
 help on small or heavily compressed images (for example web-quality copies of a
 film), while the standard path is more accurate on high-resolution films, so it
-is not the default. A grey film usually has no visible film edge, so with the
-default photo review thresholds such a result is always flagged ("the edges of
-the film were not found"). `photo=never` measures every image as a film.
+is not the default. A grey image on this path is treated as the film itself: the
+service does not look for film edges, does not level the spine, and judges the
+result with the ordinary review thresholds, so it is not flagged just because no
+film edge was found. `photo=never` measures every image as a film.
 
-Photos are judged by review-flag thresholds tuned for photos
-(`spinecobb/photo_gate.json`); a photo whose film edges were not found is always
-flagged. On simulated photos about 87% of the unflagged results were within 10
+Colour photos are judged by review-flag thresholds tuned for photos
+(`spinecobb/photo_gate.json`); a colour photo whose film edges were not found is
+always flagged. On simulated photos about 87% of the unflagged results were within 10
 degrees (the target was 95%), so an unflagged photo result still needs a look.
 `SPINECOBB_PHOTO_GATE=0` switches photos to the standard thresholds, which did
 worse on the same photos (about 79%). Expect photos to be flagged more often than
@@ -350,7 +369,7 @@ Environment variables read by the service:
 | `SPINECOBB_STRAIGHTEN` | `0` | **Experimental, off by default.** `1`: for severe curves (method 2 sees a curve of at least 50 degrees), method 1 also runs on the image resampled along the centreline, and that result is reported; the response then has a `straightened` key. |
 | `SPINECOBB_RECTIFY` | `1` | Phone-photo handling (see [Phone photos](#phone-photos)). `0` treats every upload as a film unless a request asks for `photo=always`, and removes the `rectified` key (`rectification` stays). Grey images are not affected either way. |
 | `SPINECOBB_PHOTO_MODE` | `auto` | Default of the `photo` query parameter: `auto`, `always` or `never`. With `SPINECOBB_RECTIFY=0` and this unset, the default is `never`. An invalid value is logged at start-up and ignored. |
-| `SPINECOBB_PHOTO_GATE` | `1` | Review-flag thresholds for photos. `1`: thresholds tuned for photos (`spinecobb/photo_gate.json`; photos whose film edges were not found are always flagged). On simulated photos about 87% of the unflagged results were within 10 degrees (target 95%), so an unflagged photo result still needs a look. `0`: the standard thresholds, which did worse on the same photos (about 79%). Films always use the standard thresholds. |
+| `SPINECOBB_PHOTO_GATE` | `1` | Review-flag thresholds for colour photos (grey images sent with `photo=always` always use the standard thresholds). `1`: thresholds tuned for photos (`spinecobb/photo_gate.json`; photos whose film edges were not found are always flagged). On simulated photos about 87% of the unflagged results were within 10 degrees (target 95%), so an unflagged photo result still needs a look. `0`: the standard thresholds, which did worse on the same photos (about 79%). Films always use the standard thresholds. |
 | `SPINECOBB_UI` | `1` | `0` removes the web page (`/` and `/static/`); the API is unchanged. |
 | `SPINECOBB_LOG_LEVEL` | `INFO` | Python log level. |
 
@@ -408,6 +427,8 @@ needs no build step. Set `SPINECOBB_UI=0` to turn it off in production.
   films are cropped to the spine automatically, and that crop can miss.
 - Exactly 17 vertebrae (T1-L5) are labelled; the labelling can be shifted by one
   level, so end-vertebra names should be checked.
+- Figures of several pictures are measured on the first picture only, and only
+  when the pictures are separated by plain bands.
 - Severe curves tend to be under-measured; the experimental `SPINECOBB_STRAIGHTEN`
   path targets them and is off by default.
 - Phone photos are less accurate than films and are flagged more often. The photo
