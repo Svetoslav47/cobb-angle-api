@@ -4,6 +4,11 @@
 > have not been cleared for clinical use. Every result must be reviewed by a
 > qualified clinician before it informs any decision.
 
+**Continuing the work:** [HANDOFF.md](HANDOFF.md) explains how each model was
+made, how to retrain, evaluate and install one, and where every setting lives.
+The scripts are in [training/](training/README.md); they are not part of the
+service or the Docker image.
+
 A self-hosted HTTP service that measures the upper (thoracic) and lower (lumbar)
 Cobb angles on a frontal (PA/AP) spine X-ray. One image goes in as a file upload;
 the JSON response carries both angles, the end and apex vertebrae, the corners and
@@ -29,7 +34,8 @@ Phone photos of a film are accepted (see [Phone photos](#phone-photos)).
 Contents: `api/` (FastAPI app and the optional page), `spinecobb/` (inference,
 geometry, confidence checks, committee, phone-photo film finder), `weights/` (the
 five models), `tests/`, `scripts/smoke.py`, `examples/`, `CHANGELOG.md`,
-`REPORT.md` (measured accuracy), `LICENSE`, `THIRD_PARTY_NOTICES.md`.
+`REPORT.md` (measured accuracy), `HANDOFF.md` and `training/` (how the models
+were made; retraining and evaluation tools), `LICENSE`, `THIRD_PARTY_NOTICES.md`.
 
 ## Quick start
 
@@ -638,6 +644,11 @@ angle source and the large-curve rule only choose among readings already made.
 
 - Outside Docker on the same Mac (2 threads) the times were the same within a few
   tenths of a second.
+- More threads help up to the number of fast cores: outside Docker on the same
+  Mac, one 420x1024 image in the default mode took 32.6 s with the models on
+  1 thread, 16.8 s on 2, 10.4 s on 4 and 11.5 s on 8 (four of its eight cores
+  are slower). The Docker image sets 2 threads; on a server with more vCPUs,
+  raise `SPINECOBB_THREADS` and `OMP_NUM_THREADS` and time it.
 - `?tta=false` runs one pass per model instead of six; it is faster but drops the
   pass-agreement checks.
 - Requests are queued inside the process (`SPINECOBB_MAX_CONCURRENCY`,

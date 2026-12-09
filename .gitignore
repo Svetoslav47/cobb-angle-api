@@ -39,3 +39,7 @@ dist/
 
 # Local environment files
 .env
+
+# Training data and run outputs, if kept inside the repository (training/ defaults keep them outside)
+/data/
+/training/runs/

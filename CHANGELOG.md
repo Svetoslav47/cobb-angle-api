@@ -2,6 +2,35 @@
 
 All versions are research prototypes; none is cleared for clinical use.
 
+## v3.2.2 (2026-12-09)
+
+No change to the service or its results: the code under `spinecobb/` and
+`api/`, the five model files, the settings and the Docker image are the same as
+in v3.2.1. This is the last version from the original team; it adds what a team
+needs to continue the work.
+
+- **`HANDOFF.md`:** how each model file was made (starting weights, data,
+  recipe, selection, export), the datasets and how the held-out sets are
+  defined, the commands to retrain, evaluate and install a model, which
+  settings to re-fit after a model changes, what clinician-measured angles can
+  and cannot be used for, how decisions were taken, what was tried and did not
+  help, where simulated benchmarks misled us, a table of every setting, and
+  untested next steps.
+- **`training/`:** the training, export, evaluation, benchmark-building and
+  threshold-fitting scripts, adapted to this repository, with
+  `training/requirements.txt` (PyTorch is needed here only) and
+  `training/README.md`. New: `measure_images.py` scores the service against a
+  CSV of clinician angles; `fit_committee_thresholds.py` re-fits the
+  confidence levels and the large-curve rule.
+- **Checkpoints:** the PyTorch checkpoints of `landmark.onnx`,
+  `landmark_photo.onnx`, `landmark_alt.onnx` and `centerline.onnx` are attached
+  to this version's GitHub release (not in the repository), so fine-tuning can
+  continue from the released models. Names and SHA-256 are in `HANDOFF.md`.
+- **README:** time per image with 1, 2, 4 and 8 threads.
+- `THIRD_PARTY_NOTICES.md` lists the training files derived from
+  Vertebra-Landmark-Detection. `.dockerignore` excludes `training/` and
+  `HANDOFF.md`; `.gitignore` ignores `/data/` and `/training/runs/`.
+
 ## v3.2.1 (2026-12-08)
 
 No change to the service or its results; documentation and a measurement only.

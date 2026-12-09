@@ -1,0 +1,8 @@
+# Training, export and evaluation tools in training/ (not needed to run the service).
+# Versions as installed in the development environment at hand-over (Python 3.9.6, macOS, Apple M3).
+# pip resolves the nested file relative to this one: the service's pinned run-time packages.
+-r ../requirements.txt
+torch==2.8.0
+torchvision==0.23.0
+onnx==1.19.1
+matplotlib==3.9.4

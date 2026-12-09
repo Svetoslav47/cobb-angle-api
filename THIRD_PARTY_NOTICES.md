@@ -13,6 +13,17 @@ Vertebra-Landmark-Detection:
 - `spinecobb/geometry.py`, function `aasce_cobb_angles`: a re-implementation of the
   angle formula in the project's `cobb_evaluate.py` (kept for comparison only; the
   service reports the angles from `measure_curves`).
+- Training tools in `training/` (not part of the service or the Docker image):
+  - `training/cobbtrain/landmark_net.py`: the project's network (`models/spinal_net.py`,
+    `dec_net.py`, `model_parts.py`, `resnet.py`), trimmed to ResNet34 and the decoder,
+    with module names kept so the published checkpoint loads;
+  - `training/cobbtrain/train/augment.py`: the project's training augmentation
+    (`transform.py`, `pre_proc.py` `processing_train`), with an added degradation step;
+  - `training/cobbtrain/train/targets.py`: target generation (`draw_gaussian.py`,
+    `pre_proc.py` `generate_ground_truth` and `rearrange_pts`);
+  - `training/cobbtrain/train/losses.py`: the training losses (`loss.py`);
+  - `training/cobbtrain/train/dataset.py`: dataset structure (`dataset.py`
+    `BaseDataset`, `train.py` collater).
 - The four corner models in `weights/` all have the project's network
   architecture:
   - `weights/landmark_upstream.onnx`: the project's published weights, converted

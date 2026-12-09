@@ -5,6 +5,8 @@ venv
 tests
 scripts
 examples
+training
+HANDOFF.md
 **/__pycache__
 **/*.pyc
 **/.pytest_cache
